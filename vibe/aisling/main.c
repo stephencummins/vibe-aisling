@@ -719,7 +719,7 @@ static void ai_midi(const uint8_t *m)
 enum { AK_FILTER = P_NPARAMS, AK_WET, AK_ENERGY, AK_CHORUS, AK_IN, AK_INDRY, AK_MODE, AK_NONE };
 /* the modes as the knob steps through them (ui.c's MODE_ORDER: the most common first) */
 static const uint8_t AI_MODE_ORDER[EN_NMODES] = {MODE_AEOLIAN, MODE_IONIAN, MODE_DORIAN, MODE_MIXOLYDIAN, MODE_PENT_MIN,
-                                                 MODE_PENT_MAJ, MODE_PHRYGIAN, MODE_LYDIAN, MODE_HEX_MAJ, MODE_HEX_MIN};
+                                                 MODE_PENT_MAJ, MODE_PHRYGIAN, MODE_LYDIAN, MODE_HEX_MAJ, MODE_HEX_MIN, MODE_BLUES};
 typedef struct {
     const char *name;
     uint16_t k[4];

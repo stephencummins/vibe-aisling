@@ -108,7 +108,8 @@ enum { K_LEDS = 200, K_CPU, K_NONE, K_SLOT, K_CQ, K_CX,    /* (the Chords page: 
        K_PLAY,                                               /* (the Chords page: Endless or Loop, P_PMODE's bit 2) */
        K_SAVE,                                               /* (Setup: a turn saves; it shows whether it's saved) */
        K_CHORUS,
-       K_JRP, K_JRIN, K_DAY };
+       K_JRP, K_JRIN, K_DAY,
+       K_SCR };                                              /* (1.4.1) the screen, dark or light: saved, as Lights */
 #define NDAY 4                                   /* (1.4) the day: off, or a whole day in 20 minutes, 1 hour, 3 hours */
 static const char *const DAY_NAME[NDAY] = {"Off", "20 min", "1 hour", "3 hours"};
 static void dy_set(int v);
@@ -148,7 +149,7 @@ static const uint16_t VIEW_KNOB[NVIEWS][4] = {
     {P_MW4, P_MT4, P_MR4, P_MI4},                /* the Atmosphere's Move (SAVE, a third time) */
     {P_ORN, P_GLIDE, P_VIB, P_LMEM},             /* (AISLING) Lead style (LFO, a third time): how it plays; Memory
                                                   * as on the Arc page */
-    {K_JRP, K_JRIN, K_NONE, K_DAY},              /* (1.4) the Journey (GLO, a third time): its pieces; the day */
+    {K_JRP, K_JRIN, K_SCR, K_DAY},              /* (1.4) the Journey (GLO, a third time): its pieces; the day */
 };
 static const char *const KNOB_LABEL[NVIEWS][4] = {
     {"Filter", "Evolve", "Motion", "Drift"},
@@ -178,7 +179,7 @@ static const char *const KNOB_LABEL[NVIEWS][4] = {
     {"Width", "Time", "Rate", "Intro"},
     {"Width", "Time", "Rate", "Intro"},
     {"Ornament", "Glide", "Vibrato", "Memory"},
-    {"Piece", "In set", "", "Day"},
+    {"Piece", "In set", "Screen", "Day"},
 };
 /* what each knob does, a line: on the rule above the knobs while it's being turned (in capitals; each fits the
  * rule's 228 px, and every view has its row: the host's expect helpfit) */
@@ -211,36 +212,45 @@ static const char *const KNOB_HELP[NVIEWS][4] = {   /* (BERLIN's, a row a view, 
     {"How far its filter wanders", "How long one move takes", "How often a new move starts", "Bars its filter takes to open"},
     {"How far its filter wanders", "How long one move takes", "How often a new move starts", "Bars its filter takes to open"},
     {"Cuts, rolls, slides: how often", "How long it slides, note to note", "How deep the late vibrato", "How much the Lead keeps its ideas"},
-    {"Which piece: the journey's list", "The journey plays it, or passes", "", "Dawn to night: light and weather"},
+    {"Which piece: the journey's list", "The journey plays it, or passes", "Dark, on black; or light, on white", "Dawn to night: light and weather"},
 };
 
 /* (BERLIN) the screen's colours: Cosmic, on black (spec 15): lavender text, a cyan accent; the layers in their own
  * colours, the Drone violet, the Sequence pink, the Lead gold, Sequence 2 cyan, the Atmosphere dim lavender; each with a
  * dark tint for the shapes at rest. (The names stay DUB-1's: K_PAD the Drone, K_BELL the Sequence, K_BASS the Lead,
  * K_PULSE Sequence 2, K_NOISE the Atmosphere.) */
-#define K_BG RGB(0, 0, 0)
-#define K_PANEL RGB(26, 23, 38)
-#define K_LINE RGB(46, 41, 66)
-#define K_DIM RGB(141, 127, 184)
-#define K_TEXT RGB(239, 231, 255)
-#define K_ACC RGB(127, 216, 255)         /* the accent: the page, the knob being turned, a message's word */
-#define K_BELL RGB(255, 106, 213)
-#define K_BELL_T RGB(96, 36, 82)
-#define K_PAD RGB(180, 140, 255)
-#define K_PAD_T RGB(58, 44, 96)
-#define K_PULSE RGB(127, 216, 255)
-#define K_PULSE_T RGB(36, 66, 84)
-#define K_BASS RGB(255, 210, 127)
-#define K_BASS_T RGB(98, 80, 44)
-#define K_FROST RGB(232, 92, 84)         /* dub hold */
-#define K_FROST_T RGB(128, 56, 52)
-#define K_RIM RGB(214, 124, 176)         /* the rim */
-#define K_RIM_T RGB(108, 58, 86)
-#define K_CLAP RGB(232, 206, 98)         /* the clap */
-#define K_CLAP_T RGB(108, 98, 48)
-#define K_EIRE RGB(52, 196, 116)         /* (AISLING) the triskele's green */
-#define K_EIRE_O RGB(255, 146, 72)       /* (AISLING) and the flag's orange: the launch screen's "by" */
-#define K_NOISE RGB(186, 174, 156)       /* the noise (its level ring) */
+/* (1.4.1) the colours by night (as they were, on black) and by day (on bainin white: the same hues, darker, so
+ * each reads on it; a tint is pale, not dark). the Journey page's Screen sets which; proj.light keeps it. */
+enum { KC_BG, KC_PANEL, KC_LINE, KC_DIM, KC_TEXT, KC_ACC, KC_BELL, KC_BELL_T, KC_PAD, KC_PAD_T, KC_PULSE, KC_PULSE_T, KC_BASS, KC_BASS_T, KC_FROST, KC_FROST_T, KC_RIM, KC_RIM_T, KC_CLAP, KC_CLAP_T, KC_EIRE, KC_EIRE_O, KC_NOISE, KC_SEA, KC_HEATHER, KC_GORSE, KC_BAININ, KC_N };
+static const uint16_t KPAL[2][KC_N] = {
+    {RGB(0, 0, 0), RGB(26, 23, 38), RGB(46, 41, 66), RGB(141, 127, 184), RGB(239, 231, 255), RGB(127, 216, 255), RGB(255, 106, 213), RGB(96, 36, 82), RGB(180, 140, 255), RGB(58, 44, 96), RGB(127, 216, 255), RGB(36, 66, 84), RGB(255, 210, 127), RGB(98, 80, 44), RGB(232, 92, 84), RGB(128, 56, 52), RGB(214, 124, 176), RGB(108, 58, 86), RGB(232, 206, 98), RGB(108, 98, 48), RGB(52, 196, 116), RGB(255, 146, 72), RGB(186, 174, 156), RGB(72, 188, 176), RGB(198, 150, 210), RGB(244, 200, 56), RGB(246, 238, 214)},
+    {RGB(250, 247, 240), RGB(232, 226, 240), RGB(206, 198, 224), RGB(108, 94, 150), RGB(24, 18, 40), RGB(0, 118, 170), RGB(204, 40, 150), RGB(242, 204, 230), RGB(120, 80, 210), RGB(222, 210, 246), RGB(0, 128, 180), RGB(198, 228, 240), RGB(176, 118, 0), RGB(240, 224, 190), RGB(200, 50, 44), RGB(246, 208, 204), RGB(170, 70, 130), RGB(240, 208, 226), RGB(150, 124, 0), RGB(238, 230, 190), RGB(20, 140, 80), RGB(200, 90, 10), RGB(120, 110, 96), RGB(0, 128, 118), RGB(140, 80, 160), RGB(166, 118, 0), RGB(40, 34, 30)},
+};
+static const uint16_t *kpal = KPAL[0];
+static void pal_sync(void);                      /* kpal as proj.light says, and all drawn again when it changed */
+#define K_BG kpal[KC_BG]
+#define K_PANEL kpal[KC_PANEL]
+#define K_LINE kpal[KC_LINE]
+#define K_DIM kpal[KC_DIM]
+#define K_TEXT kpal[KC_TEXT]
+#define K_ACC kpal[KC_ACC]         /* the accent: the page, the knob being turned, a message's word */
+#define K_BELL kpal[KC_BELL]
+#define K_BELL_T kpal[KC_BELL_T]
+#define K_PAD kpal[KC_PAD]
+#define K_PAD_T kpal[KC_PAD_T]
+#define K_PULSE kpal[KC_PULSE]
+#define K_PULSE_T kpal[KC_PULSE_T]
+#define K_BASS kpal[KC_BASS]
+#define K_BASS_T kpal[KC_BASS_T]
+#define K_FROST kpal[KC_FROST]         /* dub hold */
+#define K_FROST_T kpal[KC_FROST_T]
+#define K_RIM kpal[KC_RIM]         /* the rim */
+#define K_RIM_T kpal[KC_RIM_T]
+#define K_CLAP kpal[KC_CLAP]         /* the clap */
+#define K_CLAP_T kpal[KC_CLAP_T]
+#define K_EIRE kpal[KC_EIRE]         /* (AISLING) the triskele's green */
+#define K_EIRE_O kpal[KC_EIRE_O]       /* (AISLING) and the flag's orange: the launch screen's "by" */
+#define K_NOISE kpal[KC_NOISE]       /* the noise (its level ring) */
 
 static struct {
     uint8_t view;
@@ -485,7 +495,8 @@ static const char *mode_name(void)
 /* the modes as they're stepped through (ALGORITHM, the Key page's Mode): the most common first; AISLING's two
  * hexatonics last, so the eight keep their places. (The values kept are the engine's, MODE_*) */
 static const uint8_t MODE_ORDER[EN_NMODES] = {MODE_AEOLIAN, MODE_IONIAN, MODE_DORIAN, MODE_MIXOLYDIAN, MODE_PENT_MIN,
-                                              MODE_PENT_MAJ, MODE_PHRYGIAN, MODE_LYDIAN, MODE_HEX_MAJ, MODE_HEX_MIN};
+                                              MODE_PENT_MAJ, MODE_PHRYGIAN, MODE_LYDIAN, MODE_HEX_MAJ, MODE_HEX_MIN,
+                                              MODE_BLUES};
 static int mode_pos(int m)
 {
     int i;
@@ -527,6 +538,8 @@ static int knob_get(int k)
         return proj.par[k] + (k == P_SEQ2OCT ? s2_shift() : 0);
     if (k == K_LEDS)
         return proj.leds;
+    if (k == K_SCR)                              /* (packs) the knob: Auto, Dark, Light; kept: 2, 0, 1 */
+        return (proj.light + 1) % 3;
     if (k == K_CPU)
         return (int)plat_cpu_pct();
     if (k == K_SLOT)
@@ -571,7 +584,7 @@ static void knob_range(int k, int *lo, int *hi)
         *hi = 50;
     } else {
         *lo = 0;
-        *hi = k == K_DAY ? NDAY - 1 : k == K_JRP ? NPIECES - 1 : k == K_JRIN ? 1 : k == K_CHORUS ? 100 : k == K_PLAY ? 1 : k == K_MODE ? EN_NMODES - 1 : k == K_LEDS ? 2 : k == K_CPU ? 100 : k == K_SLOT ? EN_NPROG - 1 : k == K_CQ ? EN_NCQ - 1 : k == K_CX ? EN_NCX - 1
+        *hi = k == K_SCR ? 2 : k == K_DAY ? NDAY - 1 : k == K_JRP ? NPIECES - 1 : k == K_JRIN ? 1 : k == K_CHORUS ? 100 : k == K_PLAY ? 1 : k == K_MODE ? EN_NMODES - 1 : k == K_LEDS ? 2 : k == K_CPU ? 100 : k == K_SLOT ? EN_NPROG - 1 : k == K_CQ ? EN_NCQ - 1 : k == K_CX ? EN_NCX - 1
             : k == K_LANE ? EN_NDRUM - 1 : k == K_LCH ? 100 : 0;
     }
 }
@@ -581,7 +594,7 @@ static const char *knob_name(int k)
         return en_param_info(k)->name;
     return k == K_LEDS ? "Lights" : k == K_CPU ? "CPU" : k == K_SLOT ? "Slot" : k == K_CQ ? "Chord" : k == K_CX ? "Type"
          : k == K_LANE ? "Lane" : k == K_LCH ? "Chance" : k == K_FILTER ? "Filter" : k == K_DUB ? "Wet"
-         : k == K_ENERGY ? "Energy" : k == K_SPACE ? "Duck" : k == K_MODE ? "Mode" : k == K_PLAY ? "Play" : k == K_SAVE ? "Save" : k == K_CHORUS ? "Chorus" : k == K_DAY ? "Day" : k == K_JRP ? "Piece" : k == K_JRIN ? "In set" : "";
+         : k == K_ENERGY ? "Energy" : k == K_SPACE ? "Duck" : k == K_MODE ? "Mode" : k == K_PLAY ? "Play" : k == K_SAVE ? "Save" : k == K_CHORUS ? "Chorus" : k == K_DAY ? "Day" : k == K_SCR ? "Screen" : k == K_JRP ? "Piece" : k == K_JRIN ? "In set" : "";
 }
 static void knob_text(int k, char *b)
 {
@@ -598,8 +611,8 @@ static void knob_text(int k, char *b)
             b++;
         *b++ = '%';
         *b = 0;
-    } else if (k == K_JRP || k == K_JRIN || k == K_DAY) {
-        const char *n = k == K_DAY ? DAY_NAME[v] : k == K_JRP ? piece_name(v) : v ? "In" : "Out";
+    } else if (k == K_JRP || k == K_JRIN || k == K_DAY || k == K_SCR) {
+        const char *n = k == K_SCR ? (v == 2 ? "Light" : v ? "Dark" : "Auto") : k == K_DAY ? DAY_NAME[v] : k == K_JRP ? piece_name(v) : v ? "In" : "Out";
         while ((*b++ = *n++))
             ;
     } else if (k == K_SLOT) {
@@ -683,6 +696,8 @@ static void knob_set(int k, int v)
             en_prog_rotate();                    /* (from Loop, by hand: the slot playing up to slot 1) */
     } else if (k == K_LEDS) {
         proj.leds = (uint8_t)v;
+    } else if (k == K_SCR) {                     /* (kpal follows it at the next frame: pal_sync) */
+        proj.light = (uint8_t)(((v < 0 ? 0 : v > 2 ? 2 : v) + 2) % 3);   /* (packs: 2, as the piece is) */
     } else if (k == K_SLOT) {
         ui.slot = (uint8_t)v;
         return;                                  /* (only where the page looks: nothing saved) */
@@ -857,7 +872,7 @@ static void mac_home(void)                       /* (the user, 2026-10-28) a pie
 static void set_piece(int i)                    /* the piece playing kept as it is; piece i as it was left */
 {
     mac_home();
-    project_piece(i);
+    project_piece(i);                            /* (after a change of bank: nothing kept, project.c's bank_stale) */
     project_apply();
     oct_home_take();
     en_seed(plat_ms());
@@ -866,6 +881,26 @@ static void set_piece(int i)                    /* the piece playing kept as it 
     sp_piece();                                  /* a screen reader: the piece with its key and tempo */
     mark_dirty();
     undo_clear();                                /* (0.5) another piece: nothing to go back to */
+}
+static void set_piece_bank(int b, int i)        /* (packs) piece i of bank b (0 the eight, 1 the pack's) */
+{
+    if (project_bank(b))
+        memset(ui.sig, 0, sizeof ui.sig);        /* (other names, perhaps another screen: all drawn again) */
+    set_piece(i);
+}
+static void set_piece_ring(int e)               /* PRESET's turn by e: past the eighth, the pack's first, and round.
+                                                  * (1.6) A place the pack left empty is passed over. */
+{
+    const int all = NPIECES * (pack_have() ? 2 : 1), d = e < 0 ? -1 : 1, was = proj.piece + NPIECES * bank;
+    int n = was, k;
+    for (e = e < 0 ? -e : e; e > 0; e--)
+        for (k = 0; k < all; k++) {              /* (the eight are never empty: it ends) */
+            n = (n + d + all) % all;
+            if (!piece_empty(n / NPIECES, n % NPIECES))
+                break;
+        }
+    if (n != was)
+        set_piece_bank(n / NPIECES, n % NPIECES);
 }
 
 /* ----------------------------------------------------------- PERFORM --- */
@@ -1590,7 +1625,7 @@ static void cc_in(int n, int v)
     } else if (n >= CC_FIXED && n < CC_FIXED + 7) {
         k = CC_FIXED_K[n - CC_FIXED];
     }
-    if (k == K_NONE || k == K_CPU || k == K_SAVE || k == K_LEDS || k == P_TUNE || k == P_MIDI)
+    if (k == K_NONE || k == K_CPU || k == K_SAVE || k == K_LEDS || k == K_SCR || k == P_TUNE || k == P_MIDI)
         return;
     knob_range(k, &lo, &hi);
     knob_set(k, lo + (v * (hi - lo) + 63) / 127);
@@ -1625,11 +1660,11 @@ static void midi_in(void)
         }
         else if ((st & 0xF0u) == 0xB0u)
             cc_in((int)n, (int)v);               /* (1.2) */
-        else if ((st & 0xF0u) == 0xC0u && n < NPIECES) {   /* (1.1, Penumbra's idea) program change 0-7, any
+        else if ((st & 0xF0u) == 0xC0u && n < NPIECES * (pack_have() ? 2u : 1u)) {   /* (packs: 8-15 the pack's) */   /* (1.1, Penumbra's idea) program change 0-7, any
                                                   * channel: that piece, as PRESET turned to it. The one playing:
                                                   * nothing (a DAW sends it at every clip's start; not grown again) */
-            if ((int)n != proj.piece)
-                set_piece((int)n);
+            if ((int)n != proj.piece + NPIECES * bank)
+                set_piece_bank((int)n / NPIECES, (int)n % NPIECES);
             ui.act_t = plat_ms();                /* (a touch, as a note: the sleep timer waits) */
         }
     }
@@ -1696,7 +1731,7 @@ static void nudge(int layer, int how)
         set_voice(VOICE[layer], v);
         en_param_text(VOICE[layer], proj.par[VOICE[layer]], vn);
     }
-    en_piece(proj.piece, rec, &pool);
+    piece_recipe(proj.piece, rec, &pool);
     for (j = 0; j < 6; j++) {                    /* (the values to choose from, each once) */
         int q, dup = 0;
         for (q = 0; q < np; q++)
@@ -1784,7 +1819,7 @@ static int jr_next(void)                         /* the set list's next piece af
 {
     int i;
     for (i = 1; i < NPIECES; i++)
-        if (!(ui.jr_out >> (proj.piece + i) % NPIECES & 1u))
+        if (!(ui.jr_out >> (proj.piece + i) % NPIECES & 1u) && !piece_empty(bank, (proj.piece + i) % NPIECES))
             return (proj.piece + i) % NPIECES;
     return -1;
 }
@@ -2173,7 +2208,7 @@ static void input(void)
         ui.turn_t = plat_ms();
     }
     if ((e = plat_enc(EN_PRESET)) != 0) {
-        set_piece(proj.piece + (int)e);
+        set_piece_ring((int)e);
         ui.turn_t = plat_ms();
     }
     if ((btn >> B_GLO & 1u) && !ui.reset_done && plat_ms() - ui.down_t[B_GLO] > RESET_HOLD) {
@@ -2763,8 +2798,9 @@ static void line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   /
 
 static void draw_meters(void)                    /* (BERLIN) left: the five layers, each its own activity at its level */
 {
-    static const uint16_t C[5] = {K_PAD, K_BELL, K_BASS, K_PULSE, K_NOISE},
+    const uint16_t C[5] = {K_PAD, K_BELL, K_BASS, K_PULSE, K_NOISE},
                           T[5] = {K_PAD_T, K_BELL_T, K_BASS_T, K_PULSE_T, K_PANEL};
+    static const char *const NAME[5] = {"D", "1", "L", "2", "A"};
     int i;
     for (i = 0; i < 5; i++) {
         int32_t x = 8 + i * 9, h = (int32_t)(fm_clampf(en_layer_act[i], 0.0f, 1.0f) * 52.0f + 0.5f);
@@ -2775,6 +2811,8 @@ static void draw_meters(void)                    /* (BERLIN) left: the five laye
             const int32_t o = (int32_t)(fm_clampf(en_fo[i], -4.5f, 4.5f) * 6.0f);
             cv_rect(x - 1, 59 - o, 8, 1, K_TEXT);
         }
+        text_c(x + 3, 89, &FONT_XS, NAME[i], mix(K_BG, C[i], 11));   /* (1.4.1) whose it is: Drone, Sequence, Lead,
+                                                  * Sequence 2, Atmosphere, as the lanes' own 1 and 2 */
     }
 }
 
@@ -2796,7 +2834,7 @@ static void draw_duck(void)                      /* (BERLIN) right: the echo's l
  * play in its colour, the rests a dot; on a layer's page the other lane greyed */
 static void draw_lanes(void)
 {
-    static const uint16_t C[2] = {K_BELL, K_PULSE}, T[2] = {K_BELL_T, K_PULSE_T};
+    const uint16_t C[2] = {K_BELL, K_PULSE}, T[2] = {K_BELL_T, K_PULSE_T};
     const int lay = oct_layer(ui.view);
     int l, i;
     for (l = 0; l < 2; l++) {
@@ -2804,6 +2842,7 @@ static void draw_lanes(void)
         const int len = proj.par[l ? P_SEQ2LEN : P_SEQLEN], pos = en_loop_pos[l],
                   lit = lay < 0 || lay == (l ? 3 : 1);
         const int32_t y = 108 + l * 16;
+        text_c(14, y - 8, &FONT_XS, l ? "2" : "1", lit ? mix(K_BG, C[l], 11) : T[l]);   /* (1.4.1) which sequence */
         for (i = 0; i < len && i < 16; i++) {
             const int32_t x = 32 + i * 12;
             if (en_playing && i == pos)
@@ -2821,17 +2860,17 @@ static const char *const GRID_CELL[EN_NFX] = {"Repeat", "Time", "Stop", "Shimmer
                                               "Reverb", "Ceo", "Freeze", "Wash", "Octave", "Return", "Fras",
                                               "Macalla"};
 /* (the user, 2026-11-10: "more Irish") the flag's orange, the sea, heather, gorse, shamrock; shaded towards bainin */
-#define K_SEA RGB(72, 188, 176)
-#define K_HEATHER RGB(198, 150, 210)
-#define K_GORSE RGB(244, 200, 56)
-#define K_BAININ RGB(246, 238, 214)
+#define K_SEA kpal[KC_SEA]
+#define K_HEATHER kpal[KC_HEATHER]
+#define K_GORSE kpal[KC_GORSE]
+#define K_BAININ kpal[KC_BAININ]
 /* (1.3.1; the user, 2026-11-11: "more of how it is shown now") the grid in PERFORM's look: its name in the uncial hand,
  * a colour a group (Echo the sea and Space heather, as PERFORM's; Filter gorse, Moves the flag's orange), a shade a
  * cell, a plaited rule after each group's name; a held cell its colour full, the lettering black, as the flash */
 static void grid_band(int32_t oy)                 /* the whole screen, in two bands of 240 x 120 */
 {
     static const char *const GROUP[4] = {"ECHO", "FILTER", "SPACE", "MOVES"};   /* (BERLIN's) */
-    static const uint16_t GCOL[4] = {K_SEA, K_GORSE, K_HEATHER, K_EIRE_O};
+    const uint16_t GCOL[4] = {K_SEA, K_GORSE, K_HEATHER, K_EIRE_O};
     int r, c;
     cv_begin(240, 120, K_BG);
     text_c(120, 0 - oy, &FONT_US, "EFFECTS", K_ACC);
@@ -2922,7 +2961,8 @@ static void draw_pmap(void)
  * go: their keys blink, REC is lit. */
 #define PF_H (HDR_H + MAIN_H)
 #define PF_MAX 8
-static const uint16_t PG_COL[PG_N] = {K_EIRE_O, K_SEA, K_HEATHER, K_GORSE, K_EIRE};
+static const uint8_t PG_COL_I[PG_N] = {KC_EIRE_O, KC_SEA, KC_HEATHER, KC_GORSE, KC_EIRE};
+#define PG_COL(g) kpal[PG_COL_I[g]]
 static const char *const PLINE[PERF_N] = {
     "a slice, over and over", "fog rolling into the echo", "half the speed", "a burst of rain",
     "chopped to the beat", "the Sequence's filter swept", "a beat rolled faster", "the Sequence into the echo",
@@ -2936,8 +2976,11 @@ static uint16_t pkey_col(int k)
     int i, n = 0;
     for (i = 0; i < k; i++)
         n += PKEY[i].g == PKEY[k].g;
-    return mix(PG_COL[PKEY[k].g], K_BAININ, PKEY[k].g == PG_BLACK ? n : n * 3);
+    return mix(PG_COL(PKEY[k].g), K_BAININ, PKEY[k].g == PG_BLACK ? n : n * 3);
 }
+/* (1.4.1) the held effect's band: the key's colour; on the light screen a shade deeper, so the white lettering on
+ * it reads (4.5:1, the host's expect pfcontrast) */
+static uint16_t pflash_col(int k) { return screen_light() ? mix(pkey_col(k), K_BAININ, 4) : pkey_col(k); }
 static int pflash_up(void) { return ui.perf && (ui.pheld | ui.pcc); }
 /* (1.4) a key's amount under full, in 63rds (1..63), or 0: full, or not sounding. Only a CC makes less than full */
 static int pk_under(int k)
@@ -2973,7 +3016,7 @@ static void pflash_band(uint32_t m, int32_t oy, int32_t hh, int fade)
             text_c(120, y0 + (bh - 19) / 2 - oy, &FONT_US, more < 10 ? (t[1] = t[2], t[2] = 0, t) : t, ink);
             break;
         }
-        col = mix(pkey_col(k), K_BG, fade);
+        col = mix(pflash_col(k), K_BG, fade);
         cv_rect(0, y0 - oy, 240, bh, col);
         if (pk_under(k)) {                       /* (1.4) under full: a bar up the band's left edge, as tall as its
                                                   * amount, clear of the lettering (at full there is none, and the
@@ -3034,7 +3077,7 @@ static int pflash_showing(void) { return ui.sig[0] == 0x50464C41u; }
  * playing a column */
 static void draw_pattern(void)
 {
-    static const uint16_t C[EN_NDRUM] = {K_PULSE, K_TEXT, K_DIM, K_RIM, K_CLAP};
+    const uint16_t C[EN_NDRUM] = {K_PULSE, K_TEXT, K_DIM, K_RIM, K_CLAP};
     static const char *const SH[EN_NDRUM] = {"SEQ", "SEQ2", "OCT", "OCT2", "SKIP"};   /* (BERLIN's lanes, LANE_NAME) */
     int l, i, pos = en_loop_pos[0];              /* (the Sequence's step, not the bar's sixteenth) */
     text_c(120, -1, &FONT_XS, proj.par[P_SMODE] ? "PLAY: THE PATTERN" : "PLAY: AUTO (A KEY TAKES IT OVER)",
@@ -3131,7 +3174,7 @@ static void draw_setlist(void)
  * OCT_SHOW after the last turn */
 static void draw_oct(uint32_t now)
 {
-    static const uint16_t C[NLAYER] = {K_PAD, K_BELL, K_BASS, K_PULSE, K_NOISE};
+    const uint16_t C[NLAYER] = {K_PAD, K_BELL, K_BASS, K_PULSE, K_NOISE};
     const int32_t r = 30, cy = 66;
     int l = oct_ring_on(now) - 1, f;
     int32_t f2;
@@ -3352,6 +3395,7 @@ static void draw_main(void)
         if ((proj.par[P_PMODE] & EN_PLOOP) && en_prog_pos >= 0 && prog_count()) {   /* Loop: where it is ("2/4") */
             char t[8];
             t[0] = (char)('1' + en_prog_pos), t[1] = '/', t[2] = (char)('0' + prog_count()), t[3] = 0;
+            cv_round(CX - 12, CY + 14, 24, 11, 3, K_BG);     /* (1.4.1) clear of the orbits' dots: it is small */
             text_c(CX, CY + 11, &FONT_XS, t, K_DIM);
         }
     }
@@ -3524,12 +3568,13 @@ static void draw_knobs(void)
         int k = VIEW_KNOB[ui.view][i], lo, hi, v, hot = now_touch && ui.touched == (int)i;
         int32_t x = (int32_t)i * 60, cx = x + 30;
         char t[16];
-        static const uint16_t MIXC[4] = {K_PAD, K_BELL, K_BASS, K_PULSE};   /* (the Mix page: the layers' colours) */
+        const uint16_t MIXC[4] = {K_PAD, K_BELL, K_BASS, K_PULSE};   /* (the Mix page: the layers' colours) */
         uint16_t bg = hot ? K_PANEL : K_BG, fill = moff ? K_LINE : ui.view == V_MIX ? MIXC[i] : hot ? K_ACC : K_PAD;
         if (k == K_NONE)
             continue;
         if (i)
-            cv_rect(x, 16, 1, 46, K_LINE);
+            cv_rect(x, 26, 1, 36, K_LINE);       /* (1.4.1) from under the names: TRANSPOSE (57 px of its 60)
+                                                  * ran into it (the host's knobfit) */
         if (hot)
             cv_round(x + 3, 11, 54, 57, 6, K_PANEL);
         knob_range(k, &lo, &hi);
@@ -3994,6 +4039,8 @@ static void speak_dump(void)
                     proj.par[k] = (int16_t)x;
                 else if (k == K_SLOT)
                     ui.slot = (uint8_t)x;
+                else if (k == K_SCR)
+                    proj.light = (uint8_t)((x + 2) % 3);
                 else if (k == K_DAY)
                     ui.day = (uint8_t)(x == hi ? 0 : x);   /* (left off) */
                 else if (k == K_JRP)
@@ -4229,8 +4276,17 @@ static int sleep_input(void)
     return 1;
 }
 
+static void pal_sync(void)
+{
+    const uint16_t *want = KPAL[screen_light()];
+    if (kpal != want) {
+        kpal = want;
+        memset(ui.sig, 0, sizeof ui.sig);        /* every band drawn again */
+    }
+}
 void ui_frame(void)
 {
+    pal_sync();
     if (sleep_tick()) {                          /* (1.1) asleep: only waking, saving, the reader and the link */
         sleep_input();
         autosave();
@@ -4310,6 +4366,7 @@ static void splash_band(int f, int32_t oy)
 
 void ui_splash(int f)
 {
+    pal_sync();                                  /* (the first frame comes before the project is read: dark) */
     splash_band(f, 0);
     splash_band(f, 120);
 }

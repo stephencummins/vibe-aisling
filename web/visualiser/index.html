@@ -138,14 +138,42 @@ body.bench { --page: #f3ead7; --strip: #ece2cb; --ink: #2b2219; --muted: #5b4a3a
 .sitebar-name { font: 600 1.3rem/1 var(--display); letter-spacing: .14em; }
 .sitebar-by { font: 400 .78rem/1 var(--mono); color: var(--green); white-space: nowrap; }
 .sitebar-home:hover .sitebar-name { color: var(--green); }
+/* the switch between the three parts (as web/brand/site.css's) */
+.sitebar-kit { display: flex; border: 1px solid var(--rule); font: 600 .95rem/1 var(--display); letter-spacing: .06em; }
+.sitebar-kit a { padding: 7px 11px 6px; text-decoration: none; white-space: nowrap; }
+.sitebar-kit a + a { border-left: 1px solid var(--rule); }
+.sitebar-kit a:hover { background: var(--strip); color: var(--green); }
+.sitebar-kit a[aria-current] { background: var(--green); color: var(--page); }
+.sitebar-kit a:focus-visible { outline-offset: -4px; }
+.sitebar-kit a[aria-current]:focus-visible { outline-color: var(--page); }
 .sitebar-nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 0 14px; font: 400 .8rem/1 var(--mono); }
 .sitebar-nav a { display: inline-block; padding: 8px 0; text-decoration: underline; text-decoration-thickness: 1px;
                  text-decoration-color: var(--rule); text-underline-offset: 3px; white-space: nowrap; }
 .sitebar-nav a:hover { text-decoration-color: currentColor; color: var(--green); }
 .sitebar-nav a[aria-current] { color: var(--green); text-decoration: none; }
-@media (max-width: 47.99rem) { .sitebar-nav { margin-left: 0; width: 100%; } }
+.sitebar-nav > a[href^="https://store.stephen8n.com"] { align-self: center; padding: 6px 11px 5px; background: var(--green); color: var(--page);
+                 font: 600 .95rem/1 var(--display); letter-spacing: .06em; text-transform: uppercase; text-decoration: none; }
+.sitebar-nav > a[href^="https://store.stephen8n.com"]:hover { background: var(--ink); color: var(--page); }
+/* a menu on the bar: a group of the part's pages under one word (as web/brand/site.css's); the script under the bar shuts it */
+.sitebar-group { position: relative; }
+.sitebar-group > summary { display: block; padding: 8px 0; cursor: pointer; white-space: nowrap; list-style: none; user-select: none; -webkit-user-select: none; }
+.sitebar-group > summary::-webkit-details-marker { display: none; }
+.sitebar-group > summary::after { content: ""; display: inline-block; margin-left: 6px; border: 4px solid transparent; border-top-color: currentColor;
+                                  border-bottom-width: 0; vertical-align: middle; opacity: .6; }
+.sitebar-group > summary:hover, .sitebar-group[open] > summary, .sitebar-group.has-now > summary { color: var(--green); }
+.sitebar-group[open] > summary::after { transform: rotate(180deg); }
+.sitebar-menu { position: absolute; top: 100%; left: -13px; z-index: 30; display: flex; flex-direction: column; min-width: 9.5rem; padding: 4px 12px 6px;
+                background: var(--page); border: 1px solid var(--rule); box-shadow: 3px 3px 0 var(--rule); }
+.sitebar-group:nth-last-child(-n+2) > .sitebar-menu { left: auto; right: -13px; }
+.sitebar-nav .sitebar-menu a { display: block; padding: 7px 0; }
+@media (max-width: 47.99rem) {
+  .sitebar-nav { margin-left: 0; width: 100%; position: relative; }
+  /* a menu hangs from the row's left end, whichever word opened it: no menu runs off a phone's side */
+  .sitebar-group { position: static; }
+  .sitebar-menu, .sitebar-group:nth-last-child(-n+2) > .sitebar-menu { left: 0; right: auto; }
+}
 @media (min-width: 48rem) and (min-height: 32rem) {
-  html:has(body.bench) { scroll-padding-top: 4.5rem; }
+  html:has(body.bench) { scroll-padding-top: 6.5rem; }   /* the bar: two rows, the FM-1's pages beside the switch */
   body.bench .sitebar { position: sticky; top: 0; z-index: 20; }
 }
 /* the bench: a hairline box, its header strip, the status, then the controls, the painting and the guide */
@@ -276,9 +304,26 @@ body.stage #whex { border-radius: 6px; }
 <!-- AISLING's bar, as the site's other pages have it (tools/site_brand.py); a new tab, so a painting or a recording
      isn't lost -->
 <div class="sitebar"><div class="sitebar-in">
-<a class="sitebar-home" target="_blank" rel="noopener" href="https://aisling.stephen8n.com/" title="AISLING: the home page"><i class="mark" aria-hidden="true"></i><span class="sitebar-name">AISLING</span><span class="sitebar-by">by CU_STE</span></a>
-<nav class="sitebar-nav" aria-label="AISLING's pages"><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/emu/" title="AISLING in the browser: the same code the FM-1 runs">emulator</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/editor/" title="Every setting of a piece on one panel, and your FM-1 over USB">editor</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/install/" title="Put AISLING on your FM-1 from Chrome or Edge">install</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/manual/" title="Getting started in a few minutes, then everything else">manual</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/cheat/" title="Every control and the eight pieces on one page, to print, and the steps drawn as flows">cheat sheet</a><a href="https://aisling.stephen8n.com/visualiser/" title="An FM-1 running AISLING paints an Irish landscape from its MIDI" aria-current="page">visualiser</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/screen/" title="A touch screen beside the FM-1: the landscape, the FM-1's own screen, and its knobs">screen</a><a target="_blank" rel="noopener" href="https://gear.stephen8n.com/" title="What plugs into an FM-1 running AISLING, and how: keyboards, cables, power, cases">gear</a><a target="_blank" rel="noopener" href="https://youtu.be/3aUARUvwT_Y" title="A short film of AISLING and its visualiser, on YouTube">video</a><a target="_blank" rel="noopener" href="https://github.com/stephencummins/fm1-aisling" title="The code, on GitHub">source</a><a target="_blank" rel="noopener" href="https://www.stephen8n.com" title="Stephen Cummins's other things">stephen8n</a></nav>
+<a class="sitebar-home" target="_blank" rel="noopener" href="https://aisling.stephen8n.com/" title="AISLING: the FM-1, FX-1, SMK-37 and VOXBOX"><i class="mark" aria-hidden="true"></i><span class="sitebar-name">AISLING</span><span class="sitebar-by">by CÚ_STE</span></a>
+<nav class="sitebar-kit" aria-label="AISLING for"><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/fm1/" title="AISLING on the M-VAVE FM-1: the instrument, to install" aria-current="true">FM-1</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/fx1/" title="AISLING FX-1: an FM-1 as a USB effects box for a computer's sound">FX-1</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/smk37/" title="AISLING on the M-VAVE SMK-37 Elite: 37 keys, pads and faders">SMK-37</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/voxbox/" title="VOXBOX: a touch screen beside the FM-1, a kit you put together">VOXBOX</a></nav>
+<nav class="sitebar-nav" aria-label="AISLING's pages"><a target="_blank" rel="noopener" href="https://store.stephen8n.com/" title="Skins for the FM-1, printed and cut by hand, and the gear that goes with it: coming soon">store</a><details class="sitebar-group" name="sitebar"><summary>play</summary><div class="sitebar-menu"><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/emu/" title="AISLING in the browser: the same code the FM-1 runs">emulator</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/emu/?app" title="AISLING as an app on a phone: full screen, from the home screen, with no connection">app</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/editor/" title="Every setting of a piece on one panel, and your FM-1 over USB">editor</a></div></details><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/install/" title="Put AISLING on your FM-1 from Chrome or Edge">install</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/packs/" title="Eight more pieces at a time: hear a pack, then put it on your FM-1 over USB">sound packs</a><details class="sitebar-group" name="sitebar"><summary>docs</summary><div class="sitebar-menu"><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/manual/" title="Getting started in a few minutes, then everything else">manual</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/fm1/controls/" title="Every knob, button and key of the FM-1 and what it does, drawn">controls</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/cheat/" title="Every control and the eight pieces on one page, to print, and the steps drawn as flows">cheat sheet</a><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/support/" title="Back an FM-1 up, switch its firmware, and bring one back that won't start: M-Flasher and m-bootloader">support</a></div></details><a target="_blank" rel="noopener" href="https://aisling.stephen8n.com/visualiser/" title="An FM-1 running AISLING paints an Irish landscape from its MIDI" aria-current="page">visualiser</a><details class="sitebar-group" name="sitebar"><summary>kit</summary><div class="sitebar-menu"><a target="_blank" rel="noopener" href="https://gear.stephen8n.com/" title="What plugs into an FM-1 running AISLING, and how: keyboards, cables, power, cases">gear</a><a target="_blank" rel="noopener" href="https://store.stephen8n.com/diy/" title="How to make your own skin for the FM-1 at home: what to buy, and how to print and cut it">make a skin</a></div></details><details class="sitebar-group" name="sitebar"><summary>more</summary><div class="sitebar-menu"><a target="_blank" rel="noopener" href="https://seer.stephen8n.com/" title="The Flash Seer: a fortune cabinet that asks strange questions and deals the FM-1 firmware you should flash">seer</a><a target="_blank" rel="noopener" href="https://youtu.be/3aUARUvwT_Y" title="A short film of AISLING and its visualiser, on YouTube">video</a><a target="_blank" rel="noopener" href="https://github.com/stephencummins/fm1-aisling" title="The code, on GitHub">source</a><a target="_blank" rel="noopener" href="https://www.stephen8n.com" title="Stephen Cummins's other things">stephen8n</a></div></details></nav>
 </div></div>
+<script>
+// the bar's menus (as web/brand/wall.js's): one open at a time, shut by a click elsewhere or by Escape
+{
+  const groups = [...document.querySelectorAll('.sitebar-group')]
+  const shut = (but) => groups.forEach((g) => { if (g !== but) g.open = false })
+  groups.forEach((g) => g.addEventListener('toggle', () => { if (g.open) shut(g) }))
+  if (groups.length) {
+    document.addEventListener('click', (e) => { if (!e.target.closest('.sitebar-group')) shut() })
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return
+      const open = groups.find((g) => g.open)
+      if (open) { open.open = false; open.querySelector('summary').focus() }
+    })
+  }
+}
+</script>
 <main id="shell">
 <div id="bench">
   <div id="strip">

@@ -19,12 +19,13 @@ const char *const EN_NOTE_NAME[12] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G",
  * neighbouring modes disagree on, as so many airs do: Hex maj no seventh (Ionian or Mixolydian), Hex min no sixth
  * (Dorian or Aeolian)) */
 const char *const EN_MODE_NAME[EN_NMODES] = {"Major", "Dorian", "Phrygian", "Lydian", "Mixolyd.", "Minor",
-                                             "Pent maj", "Pent min", "Hex maj", "Hex min"};
+                                             "Pent maj", "Pent min", "Hex maj", "Hex min", "Blues"};   /* (Saints & Sinners: the
+                                                  * minor pentatonic and its flat fifth, the blue note) */
 #define B(a, b, c, d, e, f, g) (1u << (a) | 1u << (b) | 1u << (c) | 1u << (d) | 1u << (e) | 1u << (f) | 1u << (g))
 const uint16_t EN_MODE_POOL[EN_NMODES] = {
     B(0, 2, 4, 5, 7, 9, 11), B(0, 2, 3, 5, 7, 9, 10), B(0, 1, 3, 5, 7, 8, 10), B(0, 2, 4, 6, 7, 9, 11),
     B(0, 2, 4, 5, 7, 9, 10), B(0, 2, 3, 5, 7, 8, 10), B(0, 2, 4, 7, 9, 9, 9),  B(0, 3, 5, 7, 10, 10, 10),
-    B(0, 2, 4, 5, 7, 9, 9),  B(0, 2, 3, 5, 7, 10, 10)};
+    B(0, 2, 4, 5, 7, 9, 9),  B(0, 2, 3, 5, 7, 10, 10), B(0, 3, 5, 6, 7, 10, 10)};
 #undef B
 const uint8_t EN_LOOP_LEN[EN_NLOOP] = {13, 17, 23, 29};
 const uint8_t EN_DRUM_N[EN_NDRUM] = {16, 16, 16, 16, 16};
@@ -71,7 +72,7 @@ static const en_param_t PARAMS[P_NPARAMS] = {
     {"Noise width", 0, 100, 50}, {"Noise plate", 0, 100, 50}, {"Noise echo", 0, 100, 50}, {"Atmos width", 0, 100, 20},
     {"Noise LFO", 0, 100, 0}, {"Arc", 0, 100, 0},
     {"Atmos rate", 0, 100, 30}, {"Atmos intro", 0, 64, 0}, {"Bridge", 0, 100, 40}, {"Memory", 0, 100, 50},
-    {"Ornament", 0, 100, 30}, {"Lead air", 0, EN_NAIRS, 0},
+    {"Ornament", 0, 100, 30}, {"Lead air", 0, EN_NAIRS + 1, 0},
 };
 const en_param_t *en_param_info(int i) { return (i >= 0 && i < P_NPARAMS) ? &PARAMS[i] : &PARAMS[0]; }
 
@@ -232,12 +233,28 @@ void en_piece(int i, int16_t *par, uint16_t *pool)
         par[s[0]] = s[1];
     *pool = EN_MODE_POOL[par[P_MODE]];
 }
+/* (packs) a recipe that is data, not this file's: n pairs of three bytes (the parameter, its value's low and high
+ * byte) over the defaults, as en_piece's; a parameter this engine has not is passed over, a value out of range
+ * clamped (a pack is checked before it is kept, pack.h; this trusts nothing all the same) */
+void en_recipe_apply(const uint8_t *pairs, int n, int16_t *par, uint16_t *pool)
+{
+    int p, k;
+    for (p = 0; p < P_NPARAMS; p++)
+        par[p] = PARAMS[p].def;
+    for (k = 0; k < n; k++, pairs += 3) {
+        const int v = (int16_t)(uint16_t)(pairs[1] | pairs[2] << 8);
+        p = pairs[0];
+        if (p < P_NPARAMS)
+            par[p] = (int16_t)(v < PARAMS[p].lo ? PARAMS[p].lo : v > PARAMS[p].hi ? PARAMS[p].hi : v);
+    }
+    *pool = EN_MODE_POOL[par[P_MODE]];
+}
 
-const char *const EN_CV_NAME[EN_NCV] = {"Organ", "Strings", "Pipes", "Harmonium", "Glass", "Choir"};   /* (BERLIN: the
+const char *const EN_CV_NAME[EN_NCV] = {"Organ", "Strings", "Pipes", "Harmonium", "Glass", "Choir", "Patch"};   /* (BERLIN: the
                                                  * Drone's; the voices batch: Horn was Choir, its place kept; the formant
                                                  * Choir appended; AISLING: Pipes in Horn's place, Harmonium in Saws') */
 const char *const EN_BV_NAME[EN_NBV] = {"Odyssey", "Mini", "Flute", "Theremin", "Synthi", "Chanter", "Fiddle",
-                                        "Voice"};   /* (BERLIN: the Lead's; AISLING's appended, so the saves and
+                                        "Voice", "Slide", "Patch"};   /* (BERLIN: the Lead's; AISLING's appended, so the saves and
                                                      * NACHTFAHRT's pieces keep theirs) */
 const char *const EN_CQ_NAME[EN_NCQ] = {"Empty", "Major", "Minor", "Sus2", "Sus4", "Dim", "Aug"};
 const char *const EN_CX_NAME[EN_NCX] = {"Triad", "6", "7", "Maj7", "9", "11", "Add9"};
@@ -273,11 +290,13 @@ static char *itoa_s(int v, char *b)
 #define SV_BOUZ 7
 #define SV_DULC 8
 #define SV_BODH 9
+#define SV_PATCH 10                              /* (1.6) the player's own: an oscillator voice, after the strings */
+#define SV_STRUNG(v) ((v) >= SV_PLUCK && (v) != SV_PATCH)   /* (a string or the drum) */
 static int sv_of(int l, int v)
 {
     if (l)
         return (unsigned)v < EN_NS2V ? v : 0;
-    return (unsigned)v < EN_NSV ? (v >= 5 ? v + 1 : v) : 0;
+    return (unsigned)v < EN_NSV ? (v == EN_NSV - 1 ? SV_PATCH : v >= 5 ? v + 1 : v) : 0;
 }
 
 void en_param_text(int i, int v, char *b)
@@ -513,9 +532,6 @@ void en_seed(uint32_t s) { post(C_SEED, 0, (int)(s & 0xFFFFu)); }
 void en_panic(void) { post(C_PANIC, 0, 0); }
 void en_clock(int msg) { post(C_CLOCK, msg, 0); }
 void en_regrow(void) { post(C_REGROW, 0, 0); }
-#ifdef EN_HOST
-void en_note(int layer, int note, int vel) { post(C_NOTE, note & 127, (layer & 3) << 8 | (vel & 127)); }
-#endif
 void en_mute(uint32_t m) { post(C_MUTE, (int)(m & 0xFFu), 0); }
 void en_perf(uint32_t f) { post(C_PERF, (int)(f & 0xFFu), 0); }
 void en_day(int p, int o) { post(C_DAY, p, o); }
@@ -789,6 +805,54 @@ static float chord_vol;
 static int shape, root_note = 55;               /* the voicing's shape, the chord's root as voiced (MIDI) */
 /* (the dub's chord voices, by number: a regrow's voicing still follows them, regrow; the Drone's own are EN_CV_NAME) */
 enum { CV_SAWS, CV_KEYS, CV_ORGAN, CV_PAD, CV_BELL };
+/* (1.6) Patch: the player's own voice, one a layer (amb.h's bytes, as the renders want them). Made of what the
+ * built-in voices are made of, and no dearer than the dearest of them */
+typedef struct {
+    uint8_t a, b, raw[EN_PATCH_N];
+    float w, ratio, lb, fm, fmf, sub, nz, cut, res, ea, kf, att, gain;
+} patch_t;
+static patch_t pt[4];
+static uint32_t pt_rng = 0x6C8E9CF5u;            /* (its own dice: the other voices' streams as they were) */
+static const int8_t PT_DEF[4][EN_PATCH_N] = {    /* two saws a hair apart, as each layer's synths are filtered */
+    {0, 50, 0, 0, 6, 70, 0, 0, 0, 0, 0, 30, 0, 0, 0, -7},
+    {0, 50, 0, 0, 7, 70, 0, 0, 0, 0, 0, 15, 50, 0, 0, 0},
+    {0, 50, 0, 0, 7, 70, 0, 0, 0, 0, 0, 48, 50, 100, 0, 0},
+    {0, 50, 0, 0, 7, 70, 0, 0, 30, 0, 0, 15, 50, 0, 0, 0}};
+static int pt_cl(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+void en_patch(int layer, const uint8_t *p)
+{
+    static const int8_t LO[EN_PATCH_N] = {0, 5, 0, -24, -50, 0, 0, 0, 0, 0, -36, 0, 0, 0, 0, -24},
+                        HI[EN_PATCH_N] = {3, 50, 3, 36, 50, 100, 100, 100, 100, 100, 36, 100, 100, 100, 100, 12};
+    patch_t *t;
+    int q[EN_PATCH_N], i;
+    if ((unsigned)layer > 3u)
+        return;
+    t = &pt[layer];
+    for (i = 0; i < EN_PATCH_N; i++) {
+        q[i] = pt_cl(p ? (LO[i] < 0 ? (int8_t)p[i] : p[i]) : PT_DEF[layer][i], LO[i], HI[i]);
+        t->raw[i] = (uint8_t)q[i];
+    }
+    t->a = (uint8_t)q[0], t->b = (uint8_t)q[2];
+    t->w = (float)q[1] * 0.01f;
+    t->ratio = fm_exp2f(((float)q[3] + (float)q[4] * 0.01f) * (1.0f / 12.0f));
+    t->lb = (float)q[5] * 0.01f;
+    t->fm = (float)q[6] * 0.03f;                 /* (turns: Glass's is 1.8 on the Sequence, 0.7 on the Drone) */
+    t->fmf = (float)q[7] * 0.01f;
+    t->sub = (float)q[8] * 0.01f;
+    t->nz = (float)q[9] * 0.02f;
+    t->cut = fm_exp2f((float)q[10] * (1.0f / 12.0f));
+    t->res = (float)q[11] * 0.01f;
+    t->ea = (float)q[12] * 0.01f;
+    t->kf = (float)q[13] * (0.01f / 12.0f);
+    t->att = 0.03f * fm_exp2f(-6.6f * (float)q[14] * 0.01f);   /* (~1 ms .. ~75 ms) */
+    t->gain = 0.7f * fm_exp2f((float)q[15] * (1.0f / 12.04f));
+}
+void en_patch_get(int layer, uint8_t *p)
+{
+    int i;
+    for (i = 0; i < EN_PATCH_N; i++)
+        p[i] = pt[layer & 3].raw[i];
+}
 static int cvoice;                              /* the chord's voice now */
 
 /* ------------------------------------------------------------------ the grid --- */
@@ -1498,6 +1562,7 @@ typedef struct {
     uint16_t ks_r2, ks_h;                        /* (AISLING, step 4: Bouzouki, Dulcimer) the second string's read;
                                                   * the half of the line each string has (0: one string, the whole) */
     float ks_fr2, ks_fb2, ks_a2, ks_x2, ks_s;    /* the second string's, as the first's; the loop's weight (the voice's) */
+    float ph3;                                   /* (1.6) Patch's sub */
 } pluck_t;
 static pluck_t pluck[NPLUCK];
 
@@ -1554,7 +1619,7 @@ volatile int8_t en_s2oct_shift;
 volatile uint16_t en_seq_lane[5], en_seq_acc[2];   /* (the Pattern page's lanes as Auto plays them: each sequence's
                                                   * steps (as Density thins them), octaves; the Sequence's skips; accents) */
 const char *const EN_SV_NAME[EN_NS2V] = {"2600", "Moog",     "Synthi",   "Pulse",  "Glass",
-                                         "Sub",  "Harp", "Bouzouki", "Dulcimer", "Bodhran"};
+                                         "Sub",  "Harp", "Bouzouki", "Dulcimer", "Bodhran", "Patch"};
 
 /* a piece's patterns, kept (en_seq_get, en_seq: EN_SEQ_N bytes): each one's degrees (16 + 16), steps, octaves and
  * accents (two bytes each, low first) and Density's order (16 + 16) */
@@ -1813,7 +1878,7 @@ static void br_strike(pluck_t *v)
 }
 
 #ifdef EN_HOST
-static uint32_t sq_hand;                         /* (a host's notes: en_hand) */
+static uint32_t sq_hand;                         /* (the plugin: en_hand) */
 #endif
 static void pluck_voice(int l, int n, int vel, int rep)   /* rep: a repeat, panned across from the note */
 {
@@ -1832,7 +1897,7 @@ static void pluck_voice(int l, int n, int vel, int rep)   /* rep: a repeat, pann
     if (v->on) {
         midi(v->layer ? 0x83u : 0x81u, v->note, 0);
 #ifdef EN_HOST
-        if (sv < SV_PLUCK && fm_fabsf(v->last) > en_pl_steal)    /* (the step a take leaves: an oscillator's
+        if (!SV_STRUNG(sv) && fm_fabsf(v->last) > en_pl_steal)    /* (the step a take leaves: an oscillator's
                                                                    * last sample; a string's or the drum's,
                                                                    * render_ks's) */
             en_pl_steal = fm_fabsf(v->last);
@@ -1840,8 +1905,8 @@ static void pluck_voice(int l, int n, int vel, int rep)   /* rep: a repeat, pann
     }
     /* (Harp) a string rings long, so it is often taken while still heard: what was sounding fades out under it
      * (render_ks: ~2 ms from its last sample), no step; (step 4) the other strings and the drum the same */
-    v->ks_dk = v->on && sv >= SV_PLUCK ? v->last : 0.0f;
-    v->tk = (uint8_t)(v->on && sv >= SV_PLUCK);
+    v->ks_dk = v->on && SV_STRUNG(sv) ? v->last : 0.0f;
+    v->tk = (uint8_t)(v->on && SV_STRUNG(sv));
     v->on = 1;
     v->note = (uint8_t)n;
     v->layer = (uint8_t)l;
@@ -1849,7 +1914,9 @@ static void pluck_voice(int l, int n, int vel, int rep)   /* rep: a repeat, pann
     v->dt = mtof((float)n) * (1.0f / EN_SR);
     v->dt2 = v->dt * (v->voice == 1 ? 1.004f : v->voice == 4 ? 3.5f : 0.5f);   /* Moog's second saw, Glass's
                                                                                 * modulator, Sub's octave under */
-    v->ph = v->ph2 = 0.0f;
+    if (sv == SV_PATCH)
+        v->dt2 = fm_minf(v->dt * pt[l ? 3 : 1].ratio, 0.45f);
+    v->ph = v->ph2 = v->ph3 = 0.0f;
     v->amp = (float)vel * (1.0f / 127.0f);
     v->att = 0.0f;
     v->env = 1.0f;
@@ -1865,7 +1932,7 @@ static void pluck_voice(int l, int n, int vel, int rep)   /* rep: a repeat, pann
         ks_strike(v, ks_line[best]);
     else if (v->voice == SV_BODH)
         br_strike(v);
-    else if (v->voice > SV_PLUCK)
+    else if (SV_STRUNG(v->voice))
         ks2_strike(v, ks_line[best]);
     p = ((l ? 0.0f : rep ? 0.35f : -0.25f) + 1.0f) * (FM_PI / 4.0f);
     v->gl = fm_cosf(p);
@@ -2003,9 +2070,6 @@ static void roll_hit(void)
         if (roll_n[l] >= 0)
             pluck_voice(l, roll_n[l], (int)((float)(roll_v[l] / 2) * FX_A(EN_FX_ROLL)), 0);
 }
-#ifdef EN_HOST
-void en_hand(uint32_t mask) { sq_hand = mask; }
-#endif
 static void seq_tick(void)                       /* a sixteenth: the sequences' steps, the repeats */
 {
     static const uint8_t DT[6] = {2, 3, 4, 6, 8, 16};   /* the repeats' times (the echo's), in sixteenths */
@@ -2051,7 +2115,7 @@ static void seq_tick(void)                       /* a sixteenth: the sequences' 
                                                                                * as Synth Seeker's 121 and 77); nothing
                                                                                * more (no hidden level: spec 3) */
 #ifdef EN_HOST
-                if (sq_hand >> l & 1u)           /* (a host's notes instead: no note, so no repeat of one) */
+                if (sq_hand >> l & 1u)           /* (the plugin's notes instead: no note, so no repeat of one) */
                     played = -1;
                 else
 #endif
@@ -2236,10 +2300,10 @@ static uint32_t ld_cmask(void);
  * frame, not the chord's (over the bVII as over the I), its notes never varied (a return in a quiet stretch may come
  * at half speed, ld_aug, as any theme's may; never its first), its call's last note its own; its answer closes on the
  * chord as any answer does. A figure on the keys takes its place (ld_take) */
-static const struct {
+static struct {
     int8_t s[16];
     uint8_t d[16], n;
-} AIRS[EN_NAIRS] = {
+} AIRS[EN_NAIRS + 1] = {
     {{3, 5, 7, 7, 8, 7, 5, 7, 12, 3, 5, 7}, {2, 2, 4, 3, 1, 2, 2, 4, 4, 3, 1, 8}, 12},   /* Skellig: O'Carolan's
                                                   * Lament (69, D minor): its pickup, two bars, the third's first A held
                                                   * (its F sharp after) */
@@ -2266,6 +2330,17 @@ static const struct {
                                                   * Lament (132, G, here in D: Oisin back from Tir na nOg): its pickup,
                                                   * two bars, the third's B held */
 };
+/* (packs) the air after the eight (P_AIR EN_NAIRS + 1): a pack's piece's, set as the piece is taken, before its
+ * parameters (the app's thread: the Lead reads it only as a piece begins, ld_air) */
+void en_air_set(const int8_t *semi, const uint8_t *dur, int n)
+{
+    int i;
+    n = n < 0 ? 0 : n > 16 ? 16 : n;
+    AIRS[EN_NAIRS].n = 0;
+    for (i = 0; i < n; i++)
+        AIRS[EN_NAIRS].s[i] = semi[i], AIRS[EN_NAIRS].d[i] = (uint8_t)(dur[i] ? dur[i] : 1);
+    AIRS[EN_NAIRS].n = (uint8_t)n;
+}
 static uint8_t ld_airq;                          /* (the air due: at power-on the piece's parameters are set after
                                                   * en_init, with no regrow, so the Lead's first draw takes it, unless
                                                   * the keys or FORGET come first) */
@@ -2276,7 +2351,7 @@ static void ld_air(void)                         /* the piece's air (P_AIR) into
     ld_motif_t *m = &ld_bank[0];
     int i, n;
     ld_airq = 0;
-    if ((unsigned)a >= EN_NAIRS)
+    if ((unsigned)a > EN_NAIRS || !AIRS[a].n)
         return;
     n = AIRS[a].n < LD_MOTN ? AIRS[a].n : LD_MOTN;
     for (i = 0; i < n; i++) {
@@ -2323,7 +2398,7 @@ int en_lead_air(void) { return (ld_bank[0].cm & LD_AIR) != 0; }
 int en_air(int a, int8_t *semi, uint8_t *dur)
 {
     int i;
-    a = (unsigned)a < EN_NAIRS ? a : 0;
+    a = (unsigned)a <= EN_NAIRS ? a : 0;
     for (i = 0; i < AIRS[a].n; i++)
         semi[i] = AIRS[a].s[i], dur[i] = AIRS[a].d[i];
     return AIRS[a].n;
@@ -2359,6 +2434,10 @@ static void lead_off(void)                       /* the note let go (a grace sou
 }
 void en_lead_key(int d, int on) { post(C_LKEY, d, on); }
 void en_lead_midi(int note, int on) { post(C_LMIDI, note, on); }
+#ifdef EN_HOST
+void en_note(int layer, int note, int vel) { post(C_NOTE, note & 127, (layer & 3) << 8 | (vel & 127)); }
+void en_hand(uint32_t mask) { sq_hand = mask; }
+#endif
 void en_lead_forget(void) { post(C_LFORGET, 0, 0); }
 
 static int ld_deg_raw(int d)                     /* scale degree d (any) as a note, in the Lead's register */
@@ -2424,7 +2503,23 @@ static const uint8_t LD_RHY[][7] = {
     {8, 4, 4, 8, 8}, {6, 2, 8, 8, 8}, {4, 2, 2, 8, 16}, {12, LD_RST | 2, 2, 4, 4, 8},
     {8, 2, 2, 2, 2, 16}, {12, 1, 1, 1, 1, 16}, {4, 4, 2, 2, 4, 16},
 };
+/* (packs: Rocky Road) a slip jig's (both sequences in nine), a jig's or a shuffle's (twelve over six; none of
+ * the eight is either): the same in threes, an eighth two sixteenths, a bar
+ * eighteen: ta-TUM (2 4), ONE two three four five (4 2 4 2 6), runs of eighths to a held note */
+static const uint8_t LD_RHY3[][7] = {
+    {18, 18}, {12, 6}, {6, 12},
+    {6, 6, 6}, {4, 2, 12}, {2, 4, 12}, {6, LD_RST | 2, 4, 6},
+    {4, 2, 4, 8}, {2, 4, 2, 10}, {6, 2, 4, 6},
+    {4, 2, 4, 2, 6}, {2, 4, 2, 4, 6}, {2, 2, 2, 6, 6}, {4, 2, 4, 2, 6},
+    {2, 4, 2, 4, 2, 4}, {4, 2, 4, 2, 2, 4}, {2, 2, 2, 2, 2, 8},
+};
 #define LD_NRHY ((int)(sizeof LD_RHY / sizeof LD_RHY[0]))
+typedef char ld_rhy3_rows[sizeof LD_RHY3 == sizeof LD_RHY ? 1 : -1];   /* (a template for a template) */
+static const uint8_t *ld_rhy(int j)
+{
+    const int nine = par[P_SEQLEN] == 9 && par[P_SEQ2LEN] == 9, twelve = par[P_SEQLEN] == 12 && par[P_SEQ2LEN] == 6;
+    return (nine || twelve) && !par[P_SEQGRID] ? LD_RHY3[j] : LD_RHY[j];   /* (twelve over six: a jig, a shuffle) */
+}
 static const uint8_t LD_R[7] = {16, 15, 12, 8, 5, 2, 1};   /* range: by degrees from the centre */
 static const uint8_t LD_P[8] = {4, 16, 6, 2, 1, 1, 1, 1};   /* proximity: by degrees from the note before (the
                                                               * report's 4 16 8 4 2 1 1 2, steeper: held notes are
@@ -2433,8 +2528,9 @@ static const uint8_t LD_P[8] = {4, 16, 6, 2, 1, 1, 1, 1};   /* proximity: by deg
 static int ld_rhy_n(int j)                       /* a template's notes (its rests not counted) */
 {
     int i, n = 0;
-    for (i = 0; i < 7 && LD_RHY[j][i]; i++)
-        n += !(LD_RHY[j][i] & LD_RST);
+    const uint8_t *t = ld_rhy(j);
+    for (i = 0; i < 7 && t[i]; i++)
+        n += !(t[i] & LD_RST);
     return n;
 }
 
@@ -2491,7 +2587,7 @@ static void ld_gen(ld_motif_t *m, float intensity, int role, const int8_t *g)
     intensity = intensity < 0.0f ? 0.0f : intensity > 1.0f ? 1.0f : intensity;
     if (!g) {                                    /* the rhythm */
         j = ld_rhy_pick((int)(2.0f + 4.0f * intensity + 0.5f));
-        t = LD_RHY[j];
+        t = ld_rhy(j);
         nn = ld_rhy_n(j);
         for (n = 0; n < 7 && t[n]; n++) {
             m->dur[n] = (uint8_t)(t[n] & ~LD_RST);
@@ -2708,7 +2804,7 @@ static int ld_offspring(ld_motif_t *m, float in, int kin)
         }
     if (kind == LK_HEAD || kind == LK_TAIL) {    /* continued: a template's rhythm after it, for the notes left */
         const int tg = (int)(2.0f + 4.0f * in + 0.5f) - h;
-        const uint8_t *r = LD_RHY[ld_rhy_pick(tg < 2 ? 2 : tg)];
+        const uint8_t *r = ld_rhy(ld_rhy_pick(tg < 2 ? 2 : tg));
         for (i = 0; i < 7 && r[i] && n < cap; i++, n++) {
             m->dur[n] = (uint8_t)(r[i] & ~LD_RST);
             m->off[n] = r[i] & LD_RST ? (int8_t)LD_REST : 0;
@@ -3442,7 +3538,9 @@ static void orn_plan(int dg, int dur)
 {
     static const uint8_t W[EN_NBV][5] = {        /* (cut, tap, roll, slide, turn) */
         {40, 10, 20, 30, 0}, {40, 10, 20, 30, 0}, {50, 10, 35, 5, 0}, {0, 0, 0, 100, 0},
-        {40, 10, 20, 30, 0}, {45, 15, 40, 0, 0},  {20, 5, 35, 40, 0}, {0, 0, 0, 60, 40}};
+        {40, 10, 20, 30, 0}, {45, 15, 40, 0, 0},  {20, 5, 35, 40, 0}, {0, 0, 0, 60, 40},
+        {0, 5, 0, 80, 15},                       /* (the Slide: slides, a turn now and then) */
+        {40, 10, 20, 30, 0}};                    /* (Patch: as the synths) */
     const uint32_t r0 = seq_rand(&or_rng), r1 = seq_rand(&or_rng), r2 = seq_rand(&or_rng);
     const int lv = (unsigned)par[P_LVOICE] < EN_NBV ? par[P_LVOICE] : 0, nt = lead.note;
     const float note = (float)nt, u = (float)(r2 >> 8) * (1.0f / 16777216.0f), nl = (float)dur * step_len;
@@ -4427,6 +4525,8 @@ void en_init(void)
         sint[i] = fm_sinf((float)i * (FM_TWO_PI / (float)SN));
     for (i = 0; i <= SN; i++)
         orgt[i] = sint[i % SN] + 0.5f * sint[2 * i % SN] + 0.3f * sint[3 * i % SN] + 0.2f * sint[4 * i % SN];
+    for (i = 0; i < 4; i++)
+        en_patch(i, 0);
     ch_gt_init();                                /* (the Choir's level steps here, not on the audio thread's first
                                                   * Choir chunk: ~230 trig calls in one block) */
     rng = 0x9E3779B9u;                           /* (BERLIN) the dice from the top: a reset plays the same again */
@@ -6263,6 +6363,137 @@ static void render_bodhran(pluck_t *v, uint32_t n, float g, float es, float rv)
     }
 }
 
+/* (1.6) Patch's sound: A (a sine or organ A turned by B, the FM), B, the sub, the noise. d: the FM in turns, held
+ * under what the note's pitch has room for (Carson's rule to 0.45 of the rate: pt_fmd) */
+static inline float pt_osc(int sh, float t, float dt, float w)
+{
+    switch (sh) {
+    case 1: return blep_pulse(t, dt, w);
+    case 2: return sine(t);
+    case 3: return organ(t);
+    default: return blep_saw(t, dt);
+    }
+}
+static inline float pt_fmd(const patch_t *p, float dt, float e)
+{
+    const float room = ((0.45f - dt) / (dt * p->ratio) - 1.0f) * (1.0f / FM_TWO_PI);
+    return fm_clampf(p->fm * e, 0.0f, fm_maxf(room, 0.0f));
+}
+static inline float pt_mix(const patch_t *p, float ph, float ph2, float ph3, float dt, float dt2, float d, float nz)
+{
+    const float b = pt_osc(p->b, ph2, dt2, p->w);
+    float x;
+    if (p->a >= 2) {
+        const float t = ph + 4.0f + d * b;
+        x = p->a == 2 ? sine(t) : organ(frac1(t));
+    } else
+        x = pt_osc(p->a, ph, dt, p->w);
+    x += p->lb * b + p->sub * sine(ph3);
+    if (nz > 0.0f) {
+        pt_rng = pt_rng * 1664525u + 1013904223u;
+        x += nz * ((float)(pt_rng >> 8) * (1.0f / 16777216.0f) - 0.5f);
+    }
+    return x * p->gain;
+}
+/* (1.6) a Sequence's note in Patch. As the Drone's (pt_drone): what the patch does not use is not worked out, the
+ * shapes are constants where this is called (each call its own loop), and the note's filters and phases are held
+ * here while it runs. The sums are as pt_mix's */
+static inline __attribute__((always_inline)) void pt_pluck_run(const patch_t *p, pluck_t *v, uint32_t n, float g,
+                                                               float es, float rv, int sa, int sb, int useb)
+{
+    const float dt = v->dt, dt2 = v->dt2, adec = v->adec, edec = v->edec, w = p->w, lb = p->lb, sub = p->sub,
+                gain = p->gain, pnz = p->nz, patt = p->att, gl = v->gl, gr = v->gr,
+                kc = v->cut * (p->cut * fm_exp2f(p->kf * ((float)v->note - 60.0f))), k = 1.6f - 1.45f * p->res,
+                ea7 = 7.0f * p->ea, fm0 = 1.0f - p->fmf, fmf = p->fmf;
+    const int usesub = sub > 0.0f, usenz = pnz > 0.0f, usefm = sa >= 2 && useb;
+    float amp = v->amp, env = v->env, att = v->att, ph = v->ph, ph2 = v->ph2, ph3 = v->ph3, d = 0.0f, y = 0.0f,
+          c1[4], c2[4], s1[2], s2[2];
+    uint32_t j, rng = pt_rng;
+    s1[0] = v->s1[0], s1[1] = v->s1[1], s2[0] = v->s2[0], s2[1] = v->s2[1];
+    for (j = 0; j < n; j++) {
+        float x, b = 0.0f, bp;
+        if (!(j & 15u)) {
+            const float f = kc * fm_exp2f(ea7 * env) * fx_swm;
+            svf_coefs(c1, f, k);
+            svf_coefs(c2, f, 0.6f);
+            if (usefm)
+                d = pt_fmd(p, dt, fm0 + fmf * env);
+        }
+        if (useb)
+            b = pt_osc(sb, ph2, dt2, w);
+        if (sa >= 2) {
+            const float t = useb ? ph + 4.0f + d * b : ph + 4.0f;
+            x = sa == 2 ? sine(t) : organ(frac1(t));
+        } else
+            x = pt_osc(sa, ph, dt, w);
+        if (useb && usesub)
+            x += lb * b + sub * sine(ph3);
+        else if (useb)
+            x += lb * b;
+        else if (usesub)
+            x += sub * sine(ph3);
+        if (usenz) {
+            rng = rng * 1664525u + 1013904223u;
+            x += pnz * (0.2f + 0.8f * env) * ((float)(rng >> 8) * (1.0f / 16777216.0f) - 0.5f);
+        }
+        x *= gain;
+        ph += dt;
+        if (ph >= 1.0f)
+            ph -= 1.0f;
+        ph2 += dt2;
+        if (ph2 >= 1.0f)
+            ph2 -= 1.0f;
+        ph3 += 0.5f * dt;
+        if (ph3 >= 1.0f)
+            ph3 -= 1.0f;
+        x = svf_lp(c1, s1, x, &bp);
+        x = svf_lp(c2, s2, x, &bp);
+        y = x *= amp * att * g;
+        mixl[j] += x * gl;
+        mixr[j] += x * gr;
+        rsend[j] += x * rv;
+        esend[j] += x * es;
+        amp *= adec;
+        env *= edec;
+        att += (1.0f - att) * patt;
+    }
+    pt_rng = rng;
+    v->s1[0] = s1[0], v->s1[1] = s1[1], v->s2[0] = s2[0], v->s2[1] = s2[1];
+    v->amp = amp, v->env = env, v->att = att, v->ph = ph, v->ph2 = ph2, v->ph3 = ph3, v->last = y;
+}
+static void render_pt_pluck(pluck_t *v, uint32_t n, float g, float es, float rv)
+{
+    const patch_t *p = &pt[v->layer ? 3 : 1];
+    const int useb = p->lb > 0.0f || (p->a >= 2 && p->fm > 0.0f);
+#define PT_RUN(A, B, U) pt_pluck_run(p, v, n, g, es, rv, A, B, U); break
+    switch (p->a * 5 + (useb ? 1 + p->b : 0)) {
+    case 0: PT_RUN(0, 0, 0);
+    case 1: PT_RUN(0, 0, 1);
+    case 2: PT_RUN(0, 1, 1);
+    case 3: PT_RUN(0, 2, 1);
+    case 4: PT_RUN(0, 3, 1);
+    case 5: PT_RUN(1, 0, 0);
+    case 6: PT_RUN(1, 0, 1);
+    case 7: PT_RUN(1, 1, 1);
+    case 8: PT_RUN(1, 2, 1);
+    case 9: PT_RUN(1, 3, 1);
+    case 10: PT_RUN(2, 0, 0);
+    case 11: PT_RUN(2, 0, 1);
+    case 12: PT_RUN(2, 1, 1);
+    case 13: PT_RUN(2, 2, 1);
+    case 14: PT_RUN(2, 3, 1);
+    case 15: PT_RUN(3, 0, 0);
+    case 16: PT_RUN(3, 0, 1);
+    case 17: PT_RUN(3, 1, 1);
+    case 18: PT_RUN(3, 2, 1);
+    default: PT_RUN(3, 3, 1);
+    }
+#undef PT_RUN
+    if (v->amp < 0.0008f) {
+        v->on = 0;
+        midi(v->layer ? 0x83u : 0x81u, v->note, 0);
+    }
+}
 static void render_plucks(uint32_t n)           /* (and Pluck's strings: render_ks) */
 {
     int i;
@@ -6277,8 +6508,11 @@ static void render_plucks(uint32_t n)           /* (and Pluck's strings: render_
         float y = 0.0f;
         if (!v->on)
             continue;
-        if (v->voice >= SV_PLUCK) {              /* (a string or the drum: no oscillator, not these filters) */
-            if (v->voice == SV_PLUCK)
+        if (v->voice >= SV_PLUCK) {              /* (a string or the drum: no oscillator, not these filters; Patch:
+                                                  * its own) */
+            if (v->voice == SV_PATCH)
+                render_pt_pluck(v, n, g, es, 0.35f * sq_rev[v->layer]);
+            else if (v->voice == SV_PLUCK)
                 render_ks(v, ks_line[i], n, g, es, 0.35f * sq_rev[v->layer]);
             else if (v->voice == SV_BODH)        /* (a drum's repeats muddy the line: a little) */
                 render_bodhran(v, n, g, 0.3f * es, 0.35f * sq_rev[v->layer]);
@@ -6366,6 +6600,7 @@ static float ens_tap(float d)                    /* d samples back, between two 
  * After Felucca's VOICE (eng_formant.c, Leo Kuroshita, Hügelton Instruments, GPL-3.0), written again in floating
  * point; its vowel table (F1..F3) is Felucca's VOWEL_F as it stands, itself Hillenbrand's means */
 #define CV_CHOIR 5
+#define CV_PATCH 6
 #define CH_TILT 0.0950f                          /* (the tilt's one-pole: 1 - exp(-2 pi 700 / fs), its corner 700 Hz) */
 #define CH_GAIN 0.57f                            /* (its level: about Strings' at the same Colour and Resonance) */
 #define CH_NG 39                                 /* (the level's estimate: 80 Hz x 2^(i/6), i < 39) */
@@ -6571,14 +6806,90 @@ static void choir(uint32_t n, float g, const float *c)   /* both banks into drl/
 #endif
 }
 
+/* (1.6) the Drone in Patch, a voice at a time: what the patch does not use is not worked out (B when it is silent
+ * and turns nothing, the sub at no level), and the shapes are chosen once a voice, not once a sample (sa, sb: constants
+ * where this is called, so each call is its own loop). Ten voices of it must cost what Pipes' do. The sums are as
+ * pt_mix's, so a patch sounds as it does in the other layers. amp: the swell, a sample at a time (pt_amp) */
+static float pt_amp[BLK];
+static inline __attribute__((always_inline)) void pt_drone_run(const patch_t *p, drv_t *v, uint32_t n, const float *c,
+                                                               float pm, float d, float p2, int sa, int sb, int useb)
+{
+    const float dt = v->dt, dt2 = fm_minf(p2 * dt, 0.45f), st2 = p2 * dt, w = p->w, lb = p->lb, sub = p->sub,
+                gain = p->gain, gl = v->gl, gr = v->gr;
+    const int usesub = sub > 0.0f;
+    float ph = v->ph, ph2 = v->ph2, vp = v->vp, fs[2];
+    uint32_t j;
+    fs[0] = v->s[0], fs[1] = v->s[1];
+    for (j = 0; j < n; j++) {
+        float x, b = 0.0f, bp;
+        if (useb)
+            b = pt_osc(sb, ph2, dt2, w);
+        if (sa >= 2) {
+            const float t = useb ? ph + 4.0f + d * b : ph + 4.0f;
+            x = sa == 2 ? sine(t) : organ(frac1(t));
+        } else
+            x = pt_osc(sa, ph, dt, w);
+        if (useb && usesub)
+            x += lb * b + sub * sine(vp);
+        else if (useb)
+            x += lb * b;
+        else if (usesub)
+            x += sub * sine(vp);
+        x *= gain;
+        vp += 0.5f * dt;
+        if (vp >= 1.0f)
+            vp -= 1.0f;
+        ph += dt;
+        if (ph >= 1.0f)
+            ph -= 1.0f;
+        ph2 += st2;
+        if (ph2 >= 1.0f)
+            ph2 -= (float)(int)ph2;
+        x = svf_lp(c, fs, x, &bp);
+        x = x * pt_amp[j] * pm;
+        drl[j] += x * gl;
+        drr[j] += x * gr;
+    }
+    v->ph = ph, v->ph2 = ph2, v->vp = vp, v->s[0] = fs[0], v->s[1] = fs[1];
+}
+static void pt_drone(const patch_t *p, drv_t *v, uint32_t n, const float *c, float pm, float d, float p2)
+{
+    const int useb = p->lb > 0.0f || (p->a >= 2 && d > 0.0f);
+#define PT_RUN(A, B, U) pt_drone_run(p, v, n, c, pm, d, p2, A, B, U); break
+    switch (p->a * 5 + (useb ? 1 + p->b : 0)) {
+    case 0: PT_RUN(0, 0, 0);
+    case 1: PT_RUN(0, 0, 1);
+    case 2: PT_RUN(0, 1, 1);
+    case 3: PT_RUN(0, 2, 1);
+    case 4: PT_RUN(0, 3, 1);
+    case 5: PT_RUN(1, 0, 0);
+    case 6: PT_RUN(1, 0, 1);
+    case 7: PT_RUN(1, 1, 1);
+    case 8: PT_RUN(1, 2, 1);
+    case 9: PT_RUN(1, 3, 1);
+    case 10: PT_RUN(2, 0, 0);
+    case 11: PT_RUN(2, 0, 1);
+    case 12: PT_RUN(2, 1, 1);
+    case 13: PT_RUN(2, 2, 1);
+    case 14: PT_RUN(2, 3, 1);
+    case 15: PT_RUN(3, 0, 0);
+    case 16: PT_RUN(3, 0, 1);
+    case 17: PT_RUN(3, 1, 1);
+    case 18: PT_RUN(3, 2, 1);
+    default: PT_RUN(3, 3, 1);
+    }
+#undef PT_RUN
+}
 static void render_drone(uint32_t n)
 {
-    static const float P2[EN_NCV] = {1.006f, 1.006f, 2.0016f, 1.003f, 3.5f, 1.006f};   /* (ph2's rate: Pipes' baritone
+    static const float P2[EN_NCV] = {1.006f, 1.006f, 2.0016f, 1.003f, 3.5f, 1.006f, 1.0f};   /* (ph2's rate: Pipes' baritone
                                                   * drone an octave up and a hair sharp, Harmonium's celeste rank) */
     const int cv = cvoice < EN_NCV ? cvoice : 0;
     float g = mutes & EN_M_CHORD ? 0.0f : chord_vol * 0.072f, fc = 1800.0f * fm_exp2f(2.0f * rel(P_CCOL)) * fo_mul(FO_DRONE);
-    const float k = fm_clampf(1.2f - 0.9f * rel(P_CRES), 0.2f, 2.0f);
+    float k = fm_clampf(1.2f - 0.9f * rel(P_CRES), 0.2f, 2.0f);
     const uint32_t hm_odd = hm_n & 1u;
+    const patch_t *const p = &pt[0];
+    const float p2 = cv == CV_PATCH ? p->ratio : P2[cv];
     float c[4], ch[4], cf1[4], cf2[4];
     uint32_t j;
     int b, i;
@@ -6597,6 +6908,10 @@ static void render_drone(uint32_t n)
         if (hm_ph2 >= 1.0f)
             hm_ph2 -= 1.0f;
     }
+    if (cv == CV_PATCH) {                        /* (1.6) its filter round Colour's, its resonance on Resonance's */
+        fc *= p->cut;
+        k = fm_clampf(k * (1.3f - p->res), 0.15f, 2.0f);
+    }
     svf_coefs(c, fc, k);
     if (cv == 3)
         svf_coefs(ch, 2.0f * fc, k);             /* (the Harmonium's low-pass at half the rate) */
@@ -6614,6 +6929,16 @@ static void render_drone(uint32_t n)
         const float to = dr_on[b] ? 1.0f : 0.0f;
         if (!dr_on[b] && lvl <= 0.0f)
             continue;
+        if (cv == CV_PATCH) {                    /* (1.6) a voice at a time: pt_drone */
+            for (j = 0; j < n; j++) {
+                lvl = to > lvl ? fm_minf(lvl + dr_up, 1.0f) : fm_maxf(lvl - dr_down, 0.0f);
+                pt_amp[j] = lvl * lvl * g;
+            }
+            for (i = 0; i < NDR; i++)
+                pt_drone(p, &drv[b][i], n, c, i == EN_NPAD ? dr_pedal : 1.0f, pt_fmd(p, drv[b][i].dt, 1.0f), p2);
+            dr_lvl[b] = lvl;
+            continue;
+        }
         for (j = 0; j < n; j++) {
             float a;
             lvl = to > lvl ? fm_minf(lvl + dr_up, 1.0f) : fm_maxf(lvl - dr_down, 0.0f);
@@ -6664,7 +6989,7 @@ static void render_drone(uint32_t n)
                 v->ph += v->dt;
                 if (v->ph >= 1.0f)
                     v->ph -= 1.0f;
-                v->ph2 += P2[cv] * v->dt;
+                v->ph2 += p2 * v->dt;
                 if (v->ph2 >= 1.0f)
                     v->ph2 -= (float)(int)v->ph2;
                 if (cv != 3)                     /* (the Harmonium's low-pass: above, at half the rate) */
@@ -6717,10 +7042,12 @@ static void render_drone(uint32_t n)
 
 /* (AISLING) the new voices' levels, each heard as loud as the Flute on the same note (test_lead_voices_level), and
  * their colours */
-static const float LV_GAIN[3] = {0.507f, 0.638f, 1.55f};   /* the Chanter's, the Fiddle's, the Voice's */
+static const float LV_GAIN[5] = {0.507f, 0.638f, 1.55f, 0.86f, 1.0f};   /* the Chanter's, the Fiddle's, the Voice's, the
+                                                  * Slide's */
 #define LV_TRIM 0.031f                           /* (the Fiddle's: octaves a semitone over its middle, 66; a saw's low
                                                   * notes, many overtones in the ear's best octaves, heard ~6 dB over
                                                   * its high ones, where the Flute's sine is the other way) */
+#define LV_PATCH 9
 #define LV_NOSE 0.5f                             /* (the Chanter's formant, over its reed) */
 static float lv_aw2(float f)                     /* (A-weighting's power at f, a product of ratios: f^8 overflows) */
 {
@@ -6755,13 +7082,14 @@ static float lv_level(const float rc[3][3], const float *c, float f0)
 static void render_lead(uint32_t n)
 {
     const int lv = (unsigned)par[P_LVOICE] < EN_NBV ? par[P_LVOICE] : 0;
+    const patch_t *const p = &pt[2];
     const float g = lead_vol * 0.45f * (lv >= 5 ? LV_GAIN[lv - 5] : 1.0f),
-                vib = (float)par[P_VIB] * 0.004f + (lv == 3 ? 0.25f : 0.0f), gl = 0.84f, gr = 1.08f,
+                vib = (float)par[P_VIB] * (lv == 8 ? 0.007f : 0.004f) + (lv == 3 ? 0.25f : 0.0f), gl = 0.84f, gr = 1.08f,
                 tone = ld_tone * fo_mul(FO_LEAD),   /* (Tone, moved by the filter motion) */
                 tb = fm_clampf(tone, 0.5f, 2.0f),   /* (AISLING: as the Flute's, so the motion never shuts a voice) */
                 rel = lv == 5 ? 0.0009f : 0.00008f;   /* (~300 ms out; the Chanter stopped in ~25 ms) */
     uint32_t j;
-    float dt = 0.0f, h2 = 0.0f, h3 = 0.0f, br = 0.0f, ck = 0.0f, stop = 1.0f, trim = 1.0f, vdg = 0.0f,
+    float dt = 0.0f, h2 = 0.0f, h3 = 0.0f, br = 0.0f, ck = 0.0f, stop = 1.0f, trim = 1.0f, vdg = 0.0f, pd = 0.0f,
           rc[3][3] = {{0.0f}}, tg = orn.n ? orn.tg : (float)lead.note, gk = orn.n ? orn.gk : ld_gk;
     if (!lead.on && lead.env < 1e-5f) {
         en_bass_level = 0.0f;                    /* (the meter, at rest) */
@@ -6772,6 +7100,9 @@ static void render_lead(uint32_t n)
     else if (lv == 6) {                          /* the Fiddle's body: its air, and the bridge's hill */
         svf_coefs(lead.c4, 290.0f, 0.8f);
         svf_coefs(lead.c5, 2800.0f, 1.1f);
+    } else if (lv == 8) {                        /* (Saints & Sinners) the Slide's resonator: the cone's two hills */
+        svf_coefs(lead.c4, 620.0f, 1.4f);
+        svf_coefs(lead.c5, 1900.0f, 1.6f);
     } else if (lv == 7) {                        /* the Voice: the vowel eased toward the note's (Tone and the filter
                                                   * motion open it), its three formants the Choir's, and its gain
                                                   * (lv_level). A high note's harmonics stand further apart than these
@@ -6804,7 +7135,10 @@ static void render_lead(uint32_t n)
     for (j = 0; j < n; j++) {
         float x, bp, a, nose = 0.0f;
         if (!(j & 15u)) {                        /* the glide, the vibrato, the filter: every 16 */
-            const float vd = vib * fm_clampf((lead.vt - 0.4f) * 2.5f, 0.0f, 1.0f), f = mtof(lead.cur + vd * sine(lead.vph));
+            const float vd = vib * fm_clampf((lead.vt - 0.4f) * 2.5f, 0.0f, 1.0f),
+                        f = mtof(lead.cur + vd * sine(lead.vph) - (lv == 8 ? 2.0f * lead.fenv * lead.fenv : 0.0f));
+                                                 /* (the Slide: the bottleneck up into each note, from a tone and a
+                                                  * half under it, ~0.2 s) */
             dt = f * (1.0f / EN_SR);
             if (lv < 5) {
                 svf_coefs(lead.c1, f * (3.0f + 6.0f * lead.fenv) * tone, 0.9f);
@@ -6814,6 +7148,17 @@ static void render_lead(uint32_t n)
                 const float fc = f * (lv == 5 ? 3.0f + 6.0f * lead.fenv : 4.0f + 3.0f * lead.fenv) * tb;
                 svf_coefs(lead.c1, fc, 0.9f);
                 svf_coefs(lead.c2, fc, 0.7f);
+            } else if (lv == 8) {                /* the Slide: a steel string picked, bright and then mellow */
+                const float fc = f * (2.2f + 4.0f * lead.fenv) * tb;
+                svf_coefs(lead.c1, fc, 0.9f);
+                svf_coefs(lead.c2, fc, 0.7f);
+            } else if (lv == LV_PATCH) {         /* (1.6) as the synths' at its plain settings: three times the note,
+                                                  * nine at the start */
+                const float fc = 261.6256f * fm_exp2f(p->kf * (lead.cur - 60.0f)) * p->cut *
+                                 (3.0f + 12.0f * p->ea * lead.fenv) * tb;
+                svf_coefs(lead.c1, fc, 1.6f - 1.45f * p->res);
+                svf_coefs(lead.c2, fc, 0.7f);
+                pd = pt_fmd(p, dt, 1.0f - p->fmf + p->fmf * lead.fenv);
             }
             if (lv == 2) {                       /* (AISLING's Flute: breath, a band round the second harmonic; the
                                                   * overtones a low note and Tone give it, none up high; the chiff,
@@ -6867,17 +7212,33 @@ static void render_lead(uint32_t n)
             lead.tl += CH_TILT * (blep_saw(lead.ph, dt) - lead.tl);
             x = lead.tl + (0.02f + 0.1f * ck) * lv_noise();
             break;
+        case 8:                                  /* the Slide: a steel string (a saw and a narrow pulse), the pick's
+                                                  * click, the glass on the string after it */
+            x = 0.7f * blep_saw(lead.ph, dt) + 0.5f * blep_pulse(lead.ph, dt, 0.18f) + (0.015f + 0.5f * ck) * lv_noise();
+            break;
+        case LV_PATCH:
+            x = pt_mix(p, lead.ph, lead.ph2, lead.ph3, dt, fm_minf(dt * p->ratio, 0.45f), pd, p->nz * (0.15f + ck));
+            break;
         default: x = blep_saw(lead.ph, dt) - blep_saw(frac1(lead.ph + 0.5f), dt); break;
         }
         lead.ph += dt;
         if (lead.ph >= 1.0f)
             lead.ph -= 1.0f;
-        lead.ph2 += dt * 1.004f;
-        if (lead.ph2 >= 1.0f)
-            lead.ph2 -= 1.0f;
-        lead.ph3 += dt * 0.996f;
-        if (lead.ph3 >= 1.0f)
-            lead.ph3 -= 1.0f;
+        if (lv == LV_PATCH) {                    /* (B's interval, the sub's octave under) */
+            lead.ph2 += fm_minf(dt * p->ratio, 0.45f);
+            if (lead.ph2 >= 1.0f)
+                lead.ph2 -= 1.0f;
+            lead.ph3 += dt * 0.5f;
+            if (lead.ph3 >= 1.0f)
+                lead.ph3 -= 1.0f;
+        } else {
+            lead.ph2 += dt * 1.004f;
+            if (lead.ph2 >= 1.0f)
+                lead.ph2 -= 1.0f;
+            lead.ph3 += dt * 0.996f;
+            if (lead.ph3 >= 1.0f)
+                lead.ph3 -= 1.0f;
+        }
         if (lv != 2 && lv != 3 && lv != 7) {
             x = svf_lp(lead.c1, lead.s1, x, &bp);
             x = svf_lp(lead.c2, lead.s2, x, &bp);
@@ -6890,6 +7251,12 @@ static void render_lead(uint32_t n)
             svf_lp(lead.c4, lead.s4, x, &b1);
             svf_lp(lead.c5, lead.s5, x, &b2);
             x = (x + 0.5f * b1 + 0.35f * b2) * trim;
+        } else if (lv == 8) {                    /* the Slide's cone, and the picked note's fall to what the glass
+                                                  * keeps ringing */
+            float b1, b2;
+            svf_lp(lead.c4, lead.s4, x, &b1);
+            svf_lp(lead.c5, lead.s5, x, &b2);
+            x = (0.6f * x + 0.9f * b1 + 0.6f * b2) * (0.55f + 0.45f * lead.fenv);
         } else if (lv == 7) {                    /* the Voice's throat: its three formants, then its low-pass */
             int f;
             for (f = 0; f < 3; f++) {
