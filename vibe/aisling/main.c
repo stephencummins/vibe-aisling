@@ -53,7 +53,7 @@ static void ai_recipe(int i, int16_t *par, uint16_t *pool)   /* (project.c's rec
 }
 
 /* ------------------------------------------------------------------------------------------------ commands --- */
-enum { AI_FX, AI_MOVE, AI_LKEY, AI_LMIDI, AI_PLAY, AI_FREEZE, AI_PIECE, AI_SET, AI_MACRO, AI_CLOCK, AI_PANIC, AI_CHORUS, AI_POOL, AI_REGROW, AI_NOTE, AI_HAND, AI_ETEMPO };
+enum { AI_FX, AI_MOVE, AI_LKEY, AI_LMIDI, AI_PLAY, AI_FREEZE, AI_PIECE, AI_SET, AI_MACRO, AI_CLOCK, AI_PANIC, AI_CHORUS, AI_POOL, AI_REGROW, AI_NOTE, AI_HAND, AI_ETEMPO, AI_PATCH };
 typedef struct {
     uint16_t op;
     int16_t a;
@@ -146,6 +146,14 @@ static void ai_do(const ai_cmd *c)
         en_seed(ai_frames);
         en_regrow();
         break;
+    case AI_PATCH: {                             /* (1.7) one byte of a layer's Patch (a: layer << 8 | byte), the rest
+                                                  * as the engine has them (the link's PATCH, a byte at a time) */
+        uint8_t p[EN_PATCH_N];
+        en_patch_get(c->a >> 8 & 3, p);
+        p[c->a & 15] = (uint8_t)c->v;
+        en_patch(c->a >> 8 & 3, p);
+        break;
+    }
     }
 }
 
@@ -560,11 +568,66 @@ static char *ai_cat(char *d, const char *s)      /* (no libc's strcat: returns t
     return d;
 }
 
+/* ----------------------------------------------------------------------------------------------- the patches --- */
+/* (1.7) Patch, each layer's last voice (amb.h's sixteen bytes a layer): the control flow's copy of the four as they play,
+ * each byte as en_patch keeps it (clamped; a signed one as int8_t). The piece's own: a pack piece's where it has one,
+ * else the plain one (PT_DEF), as pk_patch gives the engine */
+static uint8_t ai_pt[4][EN_PATCH_N];
+static int8_t ai_ptlo[EN_PATCH_N], ai_pthi[EN_PATCH_N];   /* each byte's range, as en_patch clamps it */
+
+static void ai_pt_ranges(void)                   /* (the engine's own: asked of en_patch, before en_init sets the plain
+                                                  * patches again) */
+{
+    uint8_t p[EN_PATCH_N], lo[EN_PATCH_N], hi[EN_PATCH_N], neg[EN_PATCH_N];
+    int b;
+    memset(p, 0x80, sizeof p);                   /* -128 where a byte is signed (its low end), 128 where not (its high) */
+    en_patch(0, p);
+    en_patch_get(0, neg);
+    memset(p, 0, sizeof p);
+    en_patch(0, p);
+    en_patch_get(0, lo);
+    memset(p, 0x7F, sizeof p);                   /* (127: above every high end) */
+    en_patch(0, p);
+    en_patch_get(0, hi);
+    for (b = 0; b < EN_PATCH_N; b++) {
+        const int sgn = (int8_t)neg[b] < 0;
+        ai_ptlo[b] = sgn ? (int8_t)neg[b] : (int8_t)lo[b];
+        ai_pthi[b] = (int8_t)hi[b];
+    }
+}
+
+static int ai_pt_signed(int b) { return ai_ptlo[b] < 0; }
+
+static uint8_t ai_pt_cl(int b, uint8_t raw)      /* (en_patch's clamp) */
+{
+    const int v = ai_pt_signed(b) ? (int8_t)raw : raw;
+    return (uint8_t)(v < ai_ptlo[b] ? ai_ptlo[b] : v > ai_pthi[b] ? ai_pthi[b] : v);
+}
+
+static int ai_pt_val(int l, int b) { return ai_pt_signed(b) ? (int8_t)ai_pt[l][b] : ai_pt[l][b]; }
+
+static void ai_pt_own(int i, uint8_t own[4][EN_PATCH_N])   /* piece i's own four (pure) */
+{
+    pk_piece_t pk;
+    const uint8_t *q = 0;
+    int l, b;
+    if (ai_packed(i, &pk))
+        q = pk.patches;
+    for (l = 0; l < 4; l++) {
+        const int has = q && pk.pmask >> l & 1;
+        for (b = 0; b < EN_PATCH_N; b++)
+            own[l][b] = ai_pt_cl(b, has ? q[b] : (uint8_t)PT_DEF[l][b]);
+        if (has)
+            q += EN_PATCH_N;
+    }
+}
+
 /* -------------------------------------------------------------------------------------------------- saving --- */
 /* A piece's edits: a file each, "piece-1" .. "piece-8" (1.7: the pack's "pack-1" .. "pack-8"), written when the piece
  * is left, when the host keeps its state (VIBE_EV_SAVE) and two seconds after the last change; none while the piece is
  * as written. "state": the piece selected (in its bank), the page's group, Tune and MIDI out (the FM-1's: not a
- * piece's); "bank" (1.7): which eight. In a DAW they travel with the song */
+ * piece's); "bank" (1.7): which eight. A piece's Patch sounds as edited (1.7): "patch-1" .. "patch-8", "pack-patch-1"
+ * .. "pack-patch-8", the same way. In a DAW they travel with the song */
 #define AI_MAGIC 0x4C534941u                     /* "AISL" */
 #define AI_FORMAT 1u
 typedef struct {
@@ -589,7 +652,13 @@ typedef struct {                                 /* (1.7: the bank. Its own file
     uint16_t format;
     uint8_t bank, spare;
 } ai_bfile;
+typedef struct {                                 /* (1.7: a piece's four patches, all sixteen bytes each) */
+    uint32_t magic;
+    uint16_t format, n;
+    uint8_t p[4][EN_PATCH_N];
+} ai_tfile;
 static uint8_t ai_edited[2 * EN_NPIECES];        /* the piece has a file */
+static uint8_t ai_pedited[2 * EN_NPIECES];       /* (1.7) a patch file */
 static int ai_dirty, ai_sdirty;                  /* the piece's edits, the state: not written yet */
 static uint32_t ai_dirty_at, ai_reset_until;     /* in output frames */
 
@@ -604,6 +673,28 @@ static const char *ai_pname(char *b, int i)
     q[0] = (char)('1' + i % EN_NPIECES);
     q[1] = 0;
     return b;
+}
+
+static const char *ai_tname(char *b, int i)      /* (1.7) its patch file's */
+{
+    char *q = ai_cat(b, i < EN_NPIECES ? "patch-" : "pack-patch-");
+    q[0] = (char)('1' + i % EN_NPIECES);
+    q[1] = 0;
+    return b;
+}
+
+static int ai_patch_read(int i, uint8_t p[4][EN_PATCH_N])   /* 1: the file's patches, each byte within its range */
+{
+    static ai_tfile f;
+    char nm[16];
+    int l, b;
+    if (vibe_store_read(ai_tname(nm, i), &f, (int)sizeof f) != (int)sizeof f || f.magic != AI_MAGIC
+        || f.format != AI_FORMAT || f.n != EN_PATCH_N)
+        return 0;
+    for (l = 0; l < 4; l++)
+        for (b = 0; b < EN_PATCH_N; b++)
+            p[l][b] = ai_pt_cl(b, f.p[l][b]);
+    return 1;
 }
 
 static int ai_piece_read(int i, int16_t *par)    /* 1: the file's parameters, each within its range */
@@ -645,6 +736,25 @@ static void ai_store(void)                       /* (the events and the draw: ne
             memcpy(f.par, ai_par, sizeof f.par);
             if (!vibe_store_write(nm, &f, (int)sizeof f))
                 ai_edited[ai_piece] = 1;
+        }
+        {                                        /* (1.7) its patches: the same, a file of their own */
+            static ai_tfile t;
+            static uint8_t own[4][EN_PATCH_N];
+            char tn[16];
+            ai_pt_own(ai_piece, own);
+            ai_tname(tn, ai_piece);
+            if (!memcmp(own, ai_pt, sizeof own)) {
+                if (ai_pedited[ai_piece])
+                    vibe_store_delete(tn);
+                ai_pedited[ai_piece] = 0;
+            } else {
+                t.magic = AI_MAGIC;
+                t.format = AI_FORMAT;
+                t.n = EN_PATCH_N;
+                memcpy(t.p, ai_pt, sizeof t.p);
+                if (!vibe_store_write(tn, &t, (int)sizeof t))
+                    ai_pedited[ai_piece] = 1;
+            }
         }
         ai_dirty = 0;
     }
@@ -699,7 +809,21 @@ static void ai_piece_go(int i, int saved)
         ai_chorus = 0;
         ai_post(AI_CHORUS, 0, 0);
     }
-    ai_post(AI_PIECE, ai_piece, 0);
+    ai_post(AI_PIECE, ai_piece, 0);              /* (the audio: the piece's own patches, pk_patch) */
+    ai_pt_own(ai_piece, ai_pt);
+    ai_pedited[ai_piece] = 0;
+    if (saved) {                                 /* (1.7) its patches as edited: what differs, after the piece */
+        static uint8_t pe[4][EN_PATCH_N];
+        int l, b;
+        if (ai_patch_read(ai_piece, pe))
+            for (l = 0; l < 4; l++)
+                for (b = 0; b < EN_PATCH_N; b++)
+                    if (pe[l][b] != ai_pt[l][b]) {
+                        ai_pt[l][b] = pe[l][b];
+                        ai_post(AI_PATCH, l << 8 | b, ai_pt_val(l, b));
+                        ai_pedited[ai_piece] = 1;
+                    }
+    }
     if (saved && ai_piece_read(ai_piece, ed)) {
         for (i = 0; i < P_NPARAMS; i++)
             if (!ai_global(i) && ed[i] != ai_par[i]) {
@@ -789,7 +913,10 @@ static void ai_midi(const uint8_t *m)
 
 /* the pages (the FM-1's views, ui.c's VIEW_KNOB and KNOB_LABEL: its four knobs each): F1-F6 a group, pressed again its
  * next page. A knob is a parameter, or one of these */
-enum { AK_FILTER = P_NPARAMS, AK_WET, AK_ENERGY, AK_CHORUS, AK_IN, AK_INDRY, AK_MODE, AK_NONE };
+enum { AK_FILTER = P_NPARAMS, AK_WET, AK_ENERGY, AK_CHORUS, AK_IN, AK_INDRY, AK_MODE, AK_NONE, AK_PATCH };
+/* (1.7) AK_PATCH on: a layer's Patch, a byte each (layer * 16 + byte, amb.h's order) */
+#define AI_PK(l, b) (AK_PATCH + (l) * EN_PATCH_N + (b))
+#define AI_ISPK(k) ((k) >= AK_PATCH)
 /* the modes as the knob steps through them (ui.c's MODE_ORDER: the most common first) */
 static const uint8_t AI_MODE_ORDER[EN_NMODES] = {MODE_AEOLIAN, MODE_IONIAN, MODE_DORIAN, MODE_MIXOLYDIAN, MODE_PENT_MIN,
                                                  MODE_PENT_MAJ, MODE_PHRYGIAN, MODE_LYDIAN, MODE_HEX_MAJ, MODE_HEX_MIN, MODE_BLUES};
@@ -843,11 +970,36 @@ static const struct {
 };
 _Static_assert(sizeof AI_PAGE / sizeof AI_PAGE[0] == 26, "the groups' pages: AI_GRP");
 
-static const ai_page *ai_page_now(void) { return &AI_PAGE[AI_GRP[ai_grp].at + ai_pg[ai_grp]]; }
+/* (1.7) a layer's Patch: four more pages after its own while its voice is Patch (DRONE, SEQ, LEAD, SEQ 2: layers 0-3).
+ * Attack is the Sequences' alone */
+#define AI_PTPAGES(l, att)                                                                                             \
+    {{"Patch A", {AI_PK(l, 0), AI_PK(l, 1), AI_PK(l, 8), AI_PK(l, 9)}, {"Shape A", "Width", "Sub", "Noise"}},          \
+     {"Patch B", {AI_PK(l, 2), AI_PK(l, 3), AI_PK(l, 4), AI_PK(l, 5)}, {"Shape B", "Semitones", "Cents", "Level B"}},  \
+     {"Patch filter", {AI_PK(l, 10), AI_PK(l, 11), AI_PK(l, 12), AI_PK(l, 13)}, {"Offset", "Reso", "Env", "Key"}},     \
+     {"Patch FM", {AI_PK(l, 6), AI_PK(l, 7), (att) ? AI_PK(l, 14) : AK_NONE, AI_PK(l, 15)},                            \
+      {"FM", "FM env", (att) ? "Attack" : "", "Gain"}}}
+static const ai_page AI_PTPAGE[4][4] = {AI_PTPAGES(0, 0), AI_PTPAGES(1, 1), AI_PTPAGES(2, 0), AI_PTPAGES(3, 1)};
+
+static int ai_patched(int g)                     /* 1: group g's voice is Patch (each family's last) */
+{
+    return g >= 1 && g <= 4 && ai_par[AI_GRP[g].a] == en_param_info(AI_GRP[g].a)->hi;
+}
+
+static int ai_npages(int g) { return AI_GRP[g].n + (ai_patched(g) ? 4 : 0); }
+
+static const ai_page *ai_page_now(void)
+{
+    const int g = ai_grp;
+    if (ai_pg[g] >= ai_npages(g))                /* (the voice left Patch on one of its pages: the group's first) */
+        ai_pg[g] = 0;
+    return ai_pg[g] < AI_GRP[g].n ? &AI_PAGE[AI_GRP[g].at + ai_pg[g]] : &AI_PTPAGE[g - 1][ai_pg[g] - AI_GRP[g].n];
+}
 
 static void ai_param(int id, float v);
 static int ai_kget(int k)
 {
+    if (AI_ISPK(k))
+        return ai_pt_val((k - AK_PATCH) / EN_PATCH_N, (k - AK_PATCH) % EN_PATCH_N);
     if (k < P_NPARAMS)
         return ai_par[k];
     if (k >= AK_FILTER && k <= AK_ENERGY)
@@ -870,7 +1022,9 @@ static int ai_kget(int k)
 static void ai_krange(int k, int *lo, int *hi)
 {
     *lo = 0, *hi = 100;
-    if (k < P_NPARAMS)
+    if (AI_ISPK(k))
+        *lo = ai_ptlo[(k - AK_PATCH) % EN_PATCH_N], *hi = ai_pthi[(k - AK_PATCH) % EN_PATCH_N];
+    else if (k < P_NPARAMS)
         *lo = en_param_info(k)->lo, *hi = en_param_info(k)->hi;
     else if (k <= AK_ENERGY)
         *lo = -50, *hi = 50;
@@ -884,12 +1038,20 @@ static void ai_kset(int k, int v)
 {
     const int k0 = k;
     int lo, hi;
-    if (k >= AK_NONE)
+    if (k == AK_NONE)
         return;
     ai_krange(k, &lo, &hi);
     v = v < lo ? lo : v > hi ? hi : v;
     if (v == ai_kget(k))
         return;
+    if (AI_ISPK(k)) {                            /* (1.7) a Patch byte: the audio's, and the piece's edits */
+        const int l = (k - AK_PATCH) / EN_PATCH_N, b = (k - AK_PATCH) % EN_PATCH_N;
+        ai_pt[l][b] = (uint8_t)v;
+        ai_post(AI_PATCH, l << 8 | b, v);
+        ai_dirty = 1;
+        ai_dirty_at = ai_frames;
+        return;
+    }
     if (k < P_NPARAMS || k == AK_MODE) {
         if (k == AK_MODE) {                      /* (ui.c's set_mode: the mode and its scale) */
             k = P_MODE;
@@ -921,6 +1083,31 @@ static void ai_ktext(int k, char *b)             /* (ui.c's knob_text) */
 {
     const int v = ai_kget(k);
     *b = 0;
+    if (AI_ISPK(k)) {                            /* (1.7) a Patch byte: its shape's name, its units (amb.h's) */
+        static const char *const SHAPE[4] = {"Saw", "Pulse", "Sine", "Organ"};
+        const int byte = (k - AK_PATCH) % EN_PATCH_N, a = v < 0 ? -v : v;
+        if (byte == 0 || byte == 2) {
+            ai_cat(b, SHAPE[v & 3]);
+            return;
+        }
+        if (ai_pt_signed(byte) && v)
+            *b++ = v < 0 ? '-' : '+';
+        if (byte == 15) {                        /* (half dB) */
+            vg_itoa(a / 2, b);
+            while (*b)
+                b++;
+            ai_cat(b, a & 1 ? ".5 dB" : " dB");
+        } else {
+            vg_itoa(a, b);
+            while (*b)
+                b++;
+            if (byte == 3 || byte == 10)
+                ai_cat(b, " st");
+            else if (byte == 4)
+                ai_cat(b, " ct");
+        }
+        return;
+    }
     if (k < P_NPARAMS)
         en_param_text(k, v, b);
     else if (k == AK_FILTER) {                   /* Off in the middle; Shut (the low-pass) down, Open up, 0..100 */
@@ -1107,17 +1294,19 @@ static void ai_button(int b, int down)
     case VB_F6:                                  /* a group; pressed again, its next page */
         if (ai_help)
             ai_help = 0;
-        else if (b - VB_F1 == ai_grp)
-            ai_pg[ai_grp] = (ai_pg[ai_grp] + 1) % AI_GRP[ai_grp].n;
+        else if (b - VB_F1 == ai_grp)            /* (1.7: a Patch layer's four more too) */
+            ai_pg[ai_grp] = ai_pg[ai_grp] + 1 < ai_npages(ai_grp) ? ai_pg[ai_grp] + 1 : 0;
         ai_grp = b - VB_F1;
         ai_sdirty = 1;
         ai_dirty_at = ai_frames;
         break;
-    case VB_K2:                                  /* twice: the piece as it was written, its file gone */
+    case VB_K2:                                  /* twice: the piece as it was written, its files gone */
         if (ai_frames < ai_reset_until) {
-            char nm[12];
+            char nm[16];
             if (ai_edited[ai_piece])
                 vibe_store_delete(ai_pname(nm, ai_piece));
+            if (ai_pedited[ai_piece])            /* (1.7: its patches too) */
+                vibe_store_delete(ai_tname(nm, ai_piece));
             ai_dirty = 0;
             ai_reset_until = 0;
             ai_piece_go(ai_piece, 0);
@@ -1279,7 +1468,9 @@ void vibe_on_init(float sample_rate)
     ai_dirty = ai_sdirty = 0;
     ai_reset_until = 0;
     memset(ai_edited, 0, sizeof ai_edited);
+    memset(ai_pedited, 0, sizeof ai_pedited);
     memset(ai_pg, 0, sizeof ai_pg);
+    ai_pt_ranges();                              /* (1.7: before en_init, which sets the plain patches again) */
     memset(ai_mac, 0, sizeof ai_mac);
     ai_chorus = 0;
     ai_say_until = 0;
@@ -1303,6 +1494,17 @@ void vibe_on_init(float sample_rate)
         if (ai_packed(ai_piece, &pk)) {          /* (en_render's pack boot: the air and the patches, then the rest) */
             pk_air(&pk);
             pk_patch(&pk);
+        }
+        ai_pt_own(ai_piece, ai_pt);              /* (1.7) its patches, and as edited (en_render's patch=) */
+        {
+            static uint8_t pe[4][EN_PATCH_N];
+            int l;
+            if (ai_patch_read(ai_piece, pe) && memcmp(pe, ai_pt, sizeof pe)) {
+                memcpy(ai_pt, pe, sizeof pe);
+                for (l = 0; l < 4; l++)
+                    en_patch(l, ai_pt[l]);
+                ai_pedited[ai_piece] = 1;
+            }
         }
         if (ai_piece_read(ai_piece, ed))
             for (i = 0; i < P_NPARAMS; i++)
@@ -1455,7 +1657,7 @@ static void ai_land_draw(uint16_t *fb)           /* the display: the landscape; 
     vg_rect(0, LAND_H, 480, 320 - LAND_H, 0x0E1512);
     vg_rect(0, LAND_H, 480, 1, AI_GREEN);
     q = ai_cat(s, ai_name(ai_piece));
-    if (ai_dirty || ai_edited[ai_piece])
+    if (ai_dirty || ai_edited[ai_piece] || ai_pedited[ai_piece])
         ai_cat(q, " *");
     vg_text(s, 10, 278, VG_BOLD, AI_GREEN, VG_LEFT);
     vg_text(ai_chord(s), 240, 276, VG_BIG, AI_TEXT, VG_CENTER);
@@ -1529,7 +1731,7 @@ void vibe_on_draw(uint16_t *fb)
     if ((ai_dirty || ai_sdirty) && ai_frames - ai_dirty_at > (uint32_t)(2.0f * ai_sr))
         ai_store();                              /* (two seconds after the last change) */
     q = ai_cat(s, ai_name(ai_piece));
-    if (ai_dirty || ai_edited[ai_piece])         /* (edited: not as written) */
+    if (ai_dirty || ai_edited[ai_piece] || ai_pedited[ai_piece])         /* (edited: not as written) */
         ai_cat(q, " *");
     vg_text(s, 240, 9, VG_MED, 0x06140C, VG_CENTER);
     q = ai_cat(s, EN_NOTE_NAME[ai_par[P_ROOT] % 12]);
@@ -1622,10 +1824,11 @@ void vibe_on_draw(uint16_t *fb)
         x = i * 80;
         vg_rect(x + 2, 282, 76, 36, on ? AI_GRP[i].rgb : 0x131C17);
         if (on) {
+            const int np = ai_npages(i);         /* (1.7: a Patch layer's four more) */
             int k;
             vg_text(pg->name, x + 40, 285, VG_SMALL, 0x06140C, VG_CENTER);
-            for (k = 0; k < AI_GRP[i].n; k++)    /* its pages: a pip each */
-                vg_rect(x + 40 - AI_GRP[i].n * 4 + k * 8, 307, 6, 4, k == ai_pg[i] ? 0x06140C : 0x4A5A52);
+            for (k = 0; k < np; k++)             /* its pages: a pip each */
+                vg_rect(x + 40 - np * 4 + k * 8, 307, 6, 4, k == ai_pg[i] ? 0x06140C : 0x4A5A52);
         } else
             vg_text(AI_GRP[i].cap, x + 40, 292, VG_BOLD, AI_GRP[i].rgb, VG_CENTER);
         vf_key(VB_F1 + i, x + 2, 282, 76, 36);
