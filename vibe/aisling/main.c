@@ -28,6 +28,29 @@ VIBE_PARALLEL_AUDIO
 #pragma clang fp reciprocal(off)
 #pragma clang fp contract(off)
 #include "../../firmware/src/dsp/amb.c"
+#include "../../firmware/src/app/pack.h"         /* (1.7) the FM-1's packs: eight more pieces, as data */
+#include "pack_ss.h"
+
+/* ------------------------------------------------------------------------------------------------- the pack --- */
+/* (1.7) Pieces 9-16, the FM-1's second bank: a sound pack's eight. Saints & Sinners is built in (pack_ss.h); a pack the
+ * store holds as "pack" is played instead, if it checks (pk_check). Set in vibe_on_init alone, before the audio runs:
+ * from then on both flows only read it */
+static uint8_t ai_pack[PK_MAX];
+static int ai_pack_n;                            /* its length (0: none, so eight pieces) */
+
+static int ai_packed(int i, pk_piece_t *pk)      /* 1: piece i (0..15) is the pack's, in *pk */
+{
+    return i >= EN_NPIECES && i < 2 * EN_NPIECES && ai_pack_n && !pk_piece(ai_pack, ai_pack_n, i - EN_NPIECES, pk);
+}
+
+static void ai_recipe(int i, int16_t *par, uint16_t *pool)   /* (project.c's recipe_of: pure, the tables') */
+{
+    pk_piece_t pk;
+    if (ai_packed(i, &pk))
+        pk_recipe(&pk, par, pool);
+    else
+        en_piece(i, par, pool);
+}
 
 /* ------------------------------------------------------------------------------------------------ commands --- */
 enum { AI_FX, AI_MOVE, AI_LKEY, AI_LMIDI, AI_PLAY, AI_FREEZE, AI_PIECE, AI_SET, AI_MACRO, AI_CLOCK, AI_PANIC, AI_CHORUS, AI_POOL, AI_REGROW, AI_NOTE, AI_HAND, AI_ETEMPO };
@@ -36,7 +59,7 @@ typedef struct {
     int16_t a;
     int32_t v;
 } ai_cmd;
-#define AI_QN 256u
+#define AI_QN 1024u                              /* (a piece with its edits is some 140; a host may send two at once) */
 static ai_cmd ai_q[AI_QN];
 static volatile uint32_t ai_qw, ai_qr;          /* the events write ai_q, then ai_qw; the audio reads to ai_qw, then ai_qr */
 
@@ -63,8 +86,15 @@ static void ai_piece_load(int i)                 /* ui.c's set_piece: the recipe
                                                   * it plays on (or rests) as it was. Tune and MIDI out are global */
 {
     uint16_t pool;
+    pk_piece_t pk;
     int p;
-    en_piece(i, ai_apar, &pool);
+    if (ai_packed(i, &pk)) {                     /* (project.c's project_apply: a pack's air before the parameters ask
+                                                  * for it, and its patches; AISLING's own, the plain patches) */
+        pk_air(&pk);
+        pk_patch(&pk);
+    } else
+        pk_patch(0);
+    ai_recipe(i, ai_apar, &pool);
     for (p = 0; p < P_NPARAMS; p++)
         if (p != P_TUNE && p != P_MIDI)
             en_set(p, ai_apar[p]);
@@ -461,6 +491,32 @@ static uint16_t ai_stage[AI_SW * AI_SH];
 static float ai_acc[VE_COUNT];                   /* the encoders' fractions of a detent */
 static const char *ai_piece_ch[EN_NPIECES];
 
+/* (1.7) the pieces: AISLING's own eight (0..7), then the pack's (8..15) */
+static int ai_npieces(void) { return ai_pack_n ? 2 * EN_NPIECES : EN_NPIECES; }
+static const char *ai_name(int i)
+{
+    pk_piece_t pk;
+    return ai_packed(i, &pk) ? (const char *)pk.name : en_piece_name(i % EN_NPIECES);
+}
+static int ai_empty(int i)                       /* (a place the pack left empty: project.c's piece_empty) */
+{
+    pk_piece_t pk;
+    return ai_packed(i, &pk) && pk_empty(&pk);
+}
+static int ai_ring(int i, int e)                 /* (ui.c's set_piece_ring) e places on: past the eighth the pack's
+                                                  * first, and round; a place the pack left empty passed over */
+{
+    const int all = ai_npieces(), d = e < 0 ? -1 : 1;
+    int k;
+    for (e = e < 0 ? -e : e; e > 0; e--)
+        for (k = 0; k < all; k++) {              /* (the eight are never empty: it ends) */
+            i = (i + d + all) % all;
+            if (!ai_empty(i))
+                break;
+        }
+    return i;
+}
+
 enum { AP_VOLUME, AP_PIECE, AP_INPUT, AP_INDRY, AP_N };
 static const vibe_param AI_PARAMS0[AP_N] = {
     {"volume", "Volume", 0.0f, 1.0f, 0.5f, "", 0, 0},
@@ -505,9 +561,10 @@ static char *ai_cat(char *d, const char *s)      /* (no libc's strcat: returns t
 }
 
 /* -------------------------------------------------------------------------------------------------- saving --- */
-/* A piece's edits: a file each, "piece-1" .. "piece-8", written when the piece is left, when the host keeps its state
- * (VIBE_EV_SAVE) and two seconds after the last change; none while the piece is as written. "state": the piece
- * selected, the page's group, Tune and MIDI out (the FM-1's: not a piece's). In a DAW they travel with the song */
+/* A piece's edits: a file each, "piece-1" .. "piece-8" (1.7: the pack's "pack-1" .. "pack-8"), written when the piece
+ * is left, when the host keeps its state (VIBE_EV_SAVE) and two seconds after the last change; none while the piece is
+ * as written. "state": the piece selected (in its bank), the page's group, Tune and MIDI out (the FM-1's: not a
+ * piece's); "bank" (1.7): which eight. In a DAW they travel with the song */
 #define AI_MAGIC 0x4C534941u                     /* "AISL" */
 #define AI_FORMAT 1u
 typedef struct {
@@ -526,18 +583,25 @@ typedef struct {                                 /* (1.1: the landscape. Its own
     uint16_t format;
     uint8_t view, pal, gnd, spare;
 } ai_lfile;
-static uint8_t ai_edited[EN_NPIECES];            /* the piece has a file */
+typedef struct {                                 /* (1.7: the bank. Its own file, so 1.3's state still reads, and 1.3
+                                                  * still reads this one's) */
+    uint32_t magic;
+    uint16_t format;
+    uint8_t bank, spare;
+} ai_bfile;
+static uint8_t ai_edited[2 * EN_NPIECES];        /* the piece has a file */
 static int ai_dirty, ai_sdirty;                  /* the piece's edits, the state: not written yet */
 static uint32_t ai_dirty_at, ai_reset_until;     /* in output frames */
 
 static void ai_tell_all(void);
+static void ai_tell_piece(void);
 
 static int ai_global(int p) { return p == P_TUNE || p == P_MIDI; }
 
 static const char *ai_pname(char *b, int i)
 {
-    char *q = ai_cat(b, "piece-");
-    q[0] = (char)('1' + i);
+    char *q = ai_cat(b, i < EN_NPIECES ? "piece-" : "pack-");
+    q[0] = (char)('1' + i % EN_NPIECES);
     q[1] = 0;
     return b;
 }
@@ -565,7 +629,7 @@ static void ai_store(void)                       /* (the events and the draw: ne
         uint16_t pool;
         char nm[12];
         int p, same = 1;
-        en_piece(ai_piece, rec, &pool);
+        ai_recipe(ai_piece, rec, &pool);
         for (p = 0; p < P_NPARAMS; p++)
             if (!ai_global(p) && rec[p] != ai_par[p])
                 same = 0;
@@ -589,11 +653,19 @@ static void ai_store(void)                       /* (the events and the draw: ne
         memset(&f, 0, sizeof f);
         f.magic = AI_MAGIC;
         f.format = AI_FORMAT;
-        f.piece = (uint8_t)ai_piece;
+        f.piece = (uint8_t)(ai_piece % EN_NPIECES);
         f.grp = (uint8_t)ai_grp;
         f.tune = ai_par[P_TUNE];
         f.midi = ai_par[P_MIDI];
         vibe_store_write("state", &f, (int)sizeof f);
+        {
+            ai_bfile b;
+            memset(&b, 0, sizeof b);
+            b.magic = AI_MAGIC;
+            b.format = AI_FORMAT;
+            b.bank = (uint8_t)(ai_piece / EN_NPIECES);
+            vibe_store_write("bank", &b, (int)sizeof b);
+        }
         {
             ai_lfile l;
             memset(&l, 0, sizeof l);
@@ -614,9 +686,10 @@ static void ai_piece_go(int i, int saved)
     static int16_t ed[P_NPARAMS];
     const int16_t tune = ai_par[P_TUNE], midi = ai_par[P_MIDI];
     uint16_t pool;
-    int n = 0;
-    ai_piece = (i % EN_NPIECES + EN_NPIECES) % EN_NPIECES;
-    en_piece(ai_piece, ai_par, &pool);           /* (pure: the recipe's table) */
+    int n = ai_npieces();
+    ai_piece = (i % n + n) % n;
+    n = 0;
+    ai_recipe(ai_piece, ai_par, &pool);          /* (pure: the recipe's table) */
     for (i = 0; i < EN_NMAC; i++)
         if (ai_mac[i]) {
             ai_mac[i] = 0;
@@ -686,7 +759,7 @@ static void ai_pad(int p, int down)
 /* (ui.c's midi_in) notes: the Lead, to the scale; clock: the grid. (1.3, for a sequencer that plays it as an instrument:
  * Strudel, a DAW's clip) channel 2 the Lead, 3 the Sequence and 4 Sequence 2 with the notes as played, not to the scale
  * (en_note: the Lead holds, the Sequences are plucked, by their velocity); a program change 1..8 (0..7 on the wire)
- * chooses the piece, as on the FM-1 */
+ * chooses the piece, as on the FM-1 (1.7: 9..16, the pack's) */
 static void ai_midi(const uint8_t *m)
 {
     const uint32_t st = m[0], hi = st & 0xF0u, ch = st & 0x0Fu;
@@ -699,9 +772,9 @@ static void ai_midi(const uint8_t *m)
     }
     if (hi == 0xC0u) {
         const int i = m[1] & 0x7F;
-        if (i < EN_NPIECES && i != ai_piece) {
+        if (i < ai_npieces() && i != ai_piece) {
             ai_set_piece(i);
-            vibe_param_set(AP_PIECE, (float)ai_piece);
+            ai_tell_piece();
         }
         return;
     }
@@ -884,8 +957,11 @@ static const struct {
 #define AI_NAUTO ((int)(sizeof AI_AUTO / sizeof AI_AUTO[0]))
 #define AP_OWN (AP_N + AI_NAUTO)                 /* (1.3) the piece's own Sequence notes: appended, the ids before it as
                                                   * they were */
+#define AP_BANK (AP_OWN + 1)                     /* (1.7) the bank: AISLING's eight or the pack's. Piece stays 1..8 within
+                                                  * it, so a 1.3 song's automation still means what it did */
 static const char *const ai_own_ch[4] = {"All", "No Sequence", "No Sequence 2", "No Sequences"};
-static vibe_param AI_PARAMS[AP_OWN + 1];
+static const char *ai_bank_ch[2];
+static vibe_param AI_PARAMS[AP_BANK + 1];
 static const char *ai_mode_ch[EN_NMODES];
 static int ai_from_host;
 
@@ -897,6 +973,12 @@ static void ai_tell(int k)
     for (i = 0; i < AI_NAUTO; i++)
         if (AI_AUTO[i].k == k)
             vibe_param_set(AP_N + i, (float)ai_kget(k));
+}
+
+static void ai_tell_piece(void)                  /* (the host: the piece, in its bank, and the bank) */
+{
+    vibe_param_set(AP_PIECE, (float)(ai_piece % EN_NPIECES));
+    vibe_param_set(AP_BANK, (float)(ai_piece / EN_NPIECES));
 }
 
 static void ai_tell_all(void)                    /* (a piece chosen: every knob is another) */
@@ -946,7 +1028,20 @@ static void ai_params_init(void)                 /* (their defaults: the first p
         p->steps = 4;
         p->choices = ai_own_ch;
     }
-    vibe_params(AI_PARAMS, AP_OWN + 1);
+    {
+        vibe_param *p = &AI_PARAMS[AP_BANK];
+        ai_bank_ch[0] = "AISLING";
+        ai_bank_ch[1] = ai_pack_n ? pk_name(ai_pack) : "No pack";
+        p->id = "bank";
+        p->name = "Bank";
+        p->min = 0.0f;
+        p->max = 1.0f;
+        p->def = 0.0f;
+        p->unit = "";
+        p->steps = 2;
+        p->choices = ai_bank_ch;
+    }
+    vibe_params(AI_PARAMS, AP_BANK + 1);
 }
 
 static void ai_say(const char *a, const char *b)
@@ -974,9 +1069,9 @@ static void ai_enc(int id, float turn)
     }
     k = id == VE_A ? AI_GRP[ai_grp].a : AI_GRP[ai_grp].b;
     if (k == AK_NONE) {                          /* (PIECE's A: the piece) */
-        ai_set_piece(ai_piece + steps);
-        vibe_param_set(AP_PIECE, (float)ai_piece);
-        ai_say("Piece", en_piece_name(ai_piece));
+        ai_set_piece(ai_ring(ai_piece, steps));
+        ai_tell_piece();
+        ai_say("Piece", ai_name(ai_piece));
         return;
     }
     ai_kset(k, ai_kget(k) + steps);
@@ -994,8 +1089,8 @@ static void ai_button(int b, int down)
     case VB_REC: ai_post(AI_FREEZE, 0, !en_frozen); break;   /* (the FM-1's REC tapped: the dub held) */
     case VB_LEFT:
     case VB_RIGHT:
-        ai_set_piece(ai_piece + (b == VB_RIGHT ? 1 : -1));
-        vibe_param_set(AP_PIECE, (float)ai_piece);
+        ai_set_piece(ai_ring(ai_piece, b == VB_RIGHT ? 1 : -1));
+        ai_tell_piece();
         break;
     case VB_K1:                                  /* the inputs: asked for (a browser asks its user), then on and off */
         if (!ai_in_seen) {
@@ -1026,7 +1121,7 @@ static void ai_button(int b, int down)
             ai_dirty = 0;
             ai_reset_until = 0;
             ai_piece_go(ai_piece, 0);
-            ai_say("As written:", en_piece_name(ai_piece));
+            ai_say("As written:", ai_name(ai_piece));
         } else {
             ai_reset_until = ai_frames + (uint32_t)(1.5f * ai_sr);
             ai_say("K2 again:", "the piece as written");
@@ -1061,8 +1156,13 @@ static void ai_param(int id, float v)
     if (id == AP_VOLUME) {
         v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
         ai_gain = (uint32_t)(v * 4096.0f + 0.5f);
-    } else if (id == AP_PIECE) {
-        const int i = (int)(v + 0.5f);
+    } else if (id == AP_PIECE || id == AP_BANK) {   /* (1.7: the piece within its bank, and the bank) */
+        int i = (int)(v + 0.5f), bank = ai_piece / EN_NPIECES, in = ai_piece % EN_NPIECES;
+        if (id == AP_PIECE)
+            in = i < 0 ? 0 : i >= EN_NPIECES ? EN_NPIECES - 1 : i;
+        else if (i == 0 || ai_pack_n)            /* (no pack: the second bank is not there) */
+            bank = i > 0;
+        i = bank * EN_NPIECES + in;
         if (i != ai_piece)
             ai_set_piece(i);
     } else if (id == AP_INPUT)
@@ -1135,6 +1235,14 @@ void vibe_on_init(float sample_rate)
     memset(ai_fl, 0, sizeof ai_fl);
     memset(ai_fr, 0, sizeof ai_fr);
     ai_qw = ai_qr = 0;
+    {                                            /* (1.7) the pack: the store's, if it checks; else the one built in */
+        const int n = vibe_store_read("pack", ai_pack, (int)sizeof ai_pack);
+        ai_pack_n = n > 0 && !pk_check(ai_pack, n) ? n : 0;
+        if (!ai_pack_n && !pk_check(AI_PACK_SS, AI_PACK_SS_N)) {
+            memcpy(ai_pack, AI_PACK_SS, AI_PACK_SS_N);
+            ai_pack_n = AI_PACK_SS_N;
+        }
+    }
     for (i = 0; i < EN_NPIECES; i++)
         ai_piece_ch[i] = en_piece_name(i);
     ai_params_init();
@@ -1180,13 +1288,22 @@ void vibe_on_init(float sample_rate)
     {
         static int16_t ed[P_NPARAMS];
         ai_sfile st;
+        ai_bfile bk;
+        pk_piece_t pk;
         const int have = vibe_store_read("state", &st, (int)sizeof st) == (int)sizeof st && st.magic == AI_MAGIC
             && st.format == AI_FORMAT && st.piece < EN_NPIECES && st.grp < 6;
         ai_piece = have ? st.piece : 0;
+        if (have && ai_pack_n && vibe_store_read("bank", &bk, (int)sizeof bk) == (int)sizeof bk
+            && bk.magic == AI_MAGIC && bk.format == AI_FORMAT && bk.bank == 1)
+            ai_piece += EN_NPIECES;
         if (have)
             ai_grp = st.grp;
         en_init();
-        en_piece(ai_piece, ai_par, &pool);
+        ai_recipe(ai_piece, ai_par, &pool);
+        if (ai_packed(ai_piece, &pk)) {          /* (en_render's pack boot: the air and the patches, then the rest) */
+            pk_air(&pk);
+            pk_patch(&pk);
+        }
         if (ai_piece_read(ai_piece, ed))
             for (i = 0; i < P_NPARAMS; i++)
                 if (!ai_global(i) && ed[i] != ai_par[i]) {
@@ -1208,7 +1325,7 @@ void vibe_on_init(float sample_rate)
         en_pool(pool);
         en_regrow();
         if (have)
-            vibe_param_set(AP_PIECE, (float)ai_piece);
+            ai_tell_piece();
         ai_atempo = ai_par[P_TEMPO];
         ai_from_host = 0;
         ai_tell_all();
@@ -1247,7 +1364,7 @@ static const char *const AI_HELP[] = {
     "ENCODER A", "the layer's voice",
     "ENCODER B", "the layer's level",
     "DATA", "walk the page",
-    "< >", "the piece",
+    "< >", "the piece (and pack)",
     "PLAY", "play / rest",
     "STOP", "rest (tails ring on)",
     "REC", "hold the dub",
@@ -1320,7 +1437,7 @@ void vibe_on_stage(uint16_t *fb, int w, int h)   /* the stage: the landscape, ea
         for (x = 0; x < LAND_W; x++)
             o[2 * x] = o[2 * x + 1] = p[x];
     }
-    q = ai_cat(s, en_piece_name(ai_piece));
+    q = ai_cat(s, ai_name(ai_piece));
     q = ai_cat(q, "   ");
     ai_chord(q);
     vg_rect(0, AI_SH - 52, AI_SW, 52, 0x0E1512); /* (a strip, as the display's: the paint may be any colour) */
@@ -1337,7 +1454,7 @@ static void ai_land_draw(uint16_t *fb)           /* the display: the landscape; 
     memcpy(fb, ai_lpx, sizeof ai_lpx);
     vg_rect(0, LAND_H, 480, 320 - LAND_H, 0x0E1512);
     vg_rect(0, LAND_H, 480, 1, AI_GREEN);
-    q = ai_cat(s, en_piece_name(ai_piece));
+    q = ai_cat(s, ai_name(ai_piece));
     if (ai_dirty || ai_edited[ai_piece])
         ai_cat(q, " *");
     vg_text(s, 10, 278, VG_BOLD, AI_GREEN, VG_LEFT);
@@ -1386,7 +1503,7 @@ void vibe_on_draw(uint16_t *fb)
     for (i = 0; i < 2; i++) {
         const int k = i ? AI_GRP[ai_grp].b : AI_GRP[ai_grp].a;
         if (k == AK_NONE)
-            ai_cat(s, en_piece_name(ai_piece));
+            ai_cat(s, ai_name(ai_piece));
         else
             ai_ktext(k, s);
         ai_trim(t, s, 11);
@@ -1411,7 +1528,7 @@ void vibe_on_draw(uint16_t *fb)
     vg_text("AISLING", 12, 10, VG_BOLD, 0x06140C, VG_LEFT);
     if ((ai_dirty || ai_sdirty) && ai_frames - ai_dirty_at > (uint32_t)(2.0f * ai_sr))
         ai_store();                              /* (two seconds after the last change) */
-    q = ai_cat(s, en_piece_name(ai_piece));
+    q = ai_cat(s, ai_name(ai_piece));
     if (ai_dirty || ai_edited[ai_piece])         /* (edited: not as written) */
         ai_cat(q, " *");
     vg_text(s, 240, 9, VG_MED, 0x06140C, VG_CENTER);
