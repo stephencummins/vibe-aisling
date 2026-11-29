@@ -33,27 +33,34 @@ VIBE_PARALLEL_AUDIO
 
 /* ------------------------------------------------------------------------------------------------- the pack --- */
 /* (1.7) Pieces 9-16, the FM-1's second bank: a sound pack's eight. Saints & Sinners is built in (pack_ss.h); a pack the
- * store holds as "pack" is played instead, if it checks (pk_check). Set in vibe_on_init alone, before the audio runs:
- * from then on both flows only read it */
-static uint8_t ai_pack[PK_MAX];
-static int ai_pack_n;                            /* its length (0: none, so eight pieces) */
+ * store holds as "pack" is played instead, if it checks (pk_check). K6's list takes another from a media folder (the
+ * Packs list, below). Each flow has its own copy: ai_pack the control flow's, ai_apack the audio's. A pack taken goes
+ * through the ring (AI_PACK): the audio copies it from ai_pkin, so the piece that follows it is the new pack's, and
+ * neither flow reads what the other writes */
+static uint8_t ai_pack[PK_MAX], ai_apack[PK_MAX];
+static int ai_pack_n, ai_apack_n;                /* their lengths (0: none, so eight pieces) */
+static uint8_t ai_pkin[PK_MAX + 1];              /* a pack file as it is read (one byte more: too big), then the
+                                                  * audio's to copy from until the ring has passed its AI_PACK */
 
-static int ai_packed(int i, pk_piece_t *pk)      /* 1: piece i (0..15) is the pack's, in *pk */
+static int ai_packed_of(const uint8_t *b, int n, int i, pk_piece_t *pk)   /* 1: piece i (0..15) is pack b's, in *pk */
 {
-    return i >= EN_NPIECES && i < 2 * EN_NPIECES && ai_pack_n && !pk_piece(ai_pack, ai_pack_n, i - EN_NPIECES, pk);
+    return i >= EN_NPIECES && i < 2 * EN_NPIECES && n && !pk_piece(b, n, i - EN_NPIECES, pk);
 }
+static int ai_packed(int i, pk_piece_t *pk) { return ai_packed_of(ai_pack, ai_pack_n, i, pk); }   /* (the control flow's) */
 
-static void ai_recipe(int i, int16_t *par, uint16_t *pool)   /* (project.c's recipe_of: pure, the tables') */
+static void ai_recipe_of(const uint8_t *b, int n, int i, int16_t *par, uint16_t *pool)   /* (project.c's recipe_of: pure,
+                                                  * the tables') */
 {
     pk_piece_t pk;
-    if (ai_packed(i, &pk))
+    if (ai_packed_of(b, n, i, &pk))
         pk_recipe(&pk, par, pool);
     else
         en_piece(i, par, pool);
 }
+static void ai_recipe(int i, int16_t *par, uint16_t *pool) { ai_recipe_of(ai_pack, ai_pack_n, i, par, pool); }
 
 /* ------------------------------------------------------------------------------------------------ commands --- */
-enum { AI_FX, AI_MOVE, AI_LKEY, AI_LMIDI, AI_PLAY, AI_FREEZE, AI_PIECE, AI_SET, AI_MACRO, AI_CLOCK, AI_PANIC, AI_CHORUS, AI_POOL, AI_REGROW, AI_NOTE, AI_HAND, AI_ETEMPO, AI_PATCH };
+enum { AI_FX, AI_MOVE, AI_LKEY, AI_LMIDI, AI_PLAY, AI_FREEZE, AI_PIECE, AI_SET, AI_MACRO, AI_CLOCK, AI_PANIC, AI_CHORUS, AI_POOL, AI_REGROW, AI_NOTE, AI_HAND, AI_ETEMPO, AI_PATCH, AI_PACK };
 typedef struct {
     uint16_t op;
     int16_t a;
@@ -88,13 +95,13 @@ static void ai_piece_load(int i)                 /* ui.c's set_piece: the recipe
     uint16_t pool;
     pk_piece_t pk;
     int p;
-    if (ai_packed(i, &pk)) {                     /* (project.c's project_apply: a pack's air before the parameters ask
-                                                  * for it, and its patches; AISLING's own, the plain patches) */
+    if (ai_packed_of(ai_apack, ai_apack_n, i, &pk)) {   /* (project.c's project_apply: a pack's air before the parameters
+                                                  * ask for it, and its patches; AISLING's own, the plain patches) */
         pk_air(&pk);
         pk_patch(&pk);
     } else
         pk_patch(0);
-    ai_recipe(i, ai_apar, &pool);
+    ai_recipe_of(ai_apack, ai_apack_n, i, ai_apar, &pool);
     for (p = 0; p < P_NPARAMS; p++)
         if (p != P_TUNE && p != P_MIDI)
             en_set(p, ai_apar[p]);
@@ -154,6 +161,11 @@ static void ai_do(const ai_cmd *c)
         en_patch(c->a >> 8 & 3, p);
         break;
     }
+    case AI_PACK:                                /* (1.7) another pack (v: its length): the audio's own copy, from
+                                                  * ai_pkin, which waits for this. The piece after it is the new pack's */
+        memcpy(ai_apack, ai_pkin, (size_t)c->v);
+        ai_apack_n = (int)c->v;
+        break;
     }
 }
 
@@ -491,6 +503,8 @@ static uint32_t ai_say_until;                    /* in output frames */
 static float ai_sr;
 static uint32_t ai_fxp, ai_fxb, ai_mv;           /* the effects held: on the pads, on the black keys; the moves */
 static int ai_help;                              /* HOME's overview open */
+static int ai_pko;                               /* (1.7) K6's Packs list open */
+static void ai_pk_open(int on);
 static int ai_land;                              /* K5 or MENU: the display is the landscape */
 static uint8_t ai_lpal, ai_lgnd;                 /* its colours (K3: 4 of them) and its ground (K4: 3) */
 #define AI_SW 960                                /* the stage: the landscape's 480 x 270, each pixel four */
@@ -1335,6 +1349,7 @@ static void ai_button(int b, int down)
         ai_sdirty = 1;
         ai_dirty_at = ai_frames;
         break;
+    case VB_K6: ai_pk_open(!ai_pko); break;      /* (1.7) the Packs list, open and shut */
     case VB_HOME: ai_help = !ai_help; break;
     case VB_RETURN: ai_help = 0; break;
     }
@@ -1368,10 +1383,434 @@ static void ai_param(int id, float v)
     }
 }
 
+/* -------------------------------------------------------------------------------------------- the Packs list --- */
+/* (1.7) K6: a sound pack of one's own, from a media folder the host gives (the VIBE's card or a USB stick; in the
+ * browser a folder picked or dropped on the page; in the plugin the folder its settings name). First Saints & Sinners,
+ * as built in; then the sources, and in them their folders and their .aispack files. A pack chosen is read whole into
+ * ai_pkin and checked (pk_check), then kept as the store's "pack" and played from its first piece. The pack's edits
+ * (pack-N, pack-patch-N) were made in the last pack's places: they go with it. The host's media is asked for nothing
+ * until K6 is first pressed; from then on the list runs from the events (READY too: the plugin, its window shut, does
+ * not draw) and the draw, never the audio */
+#define AI_PKL 48                                /* the entries a page of the list holds */
+#define AI_PKROOM 320u                           /* the ring's room a pack and its first piece need */
+typedef struct {
+    char kind;                                   /* 's' a source, 'd' a folder, 'f' a pack file */
+    char flags[6];                               /* (a source's: 'u' a USB stick, 'n' the network) */
+    uint32_t bytes;
+    char name[256];                              /* (a source: its key) */
+    char label[48];                              /* (a source's name for people) */
+} ai_pkent;
+static ai_pkent ai_pke[AI_PKL];
+static int ai_pkn, ai_pkmore;                    /* the entries; another page after them */
+static int ai_pkscan;                            /* the folder's lines read so far (vibe_media_list's skip) */
+static int ai_pksel, ai_pktop;
+static int ai_pkasked;                           /* K6 pressed: the host's media asked for */
+static int ai_pkmedia;                           /* the host has media (vibe_media_sources is not -1) */
+static int ai_pkadd;                             /* "+ Add a folder" offered (vibe_media_add(0)) */
+static int ai_pksrc_want, ai_pklist_want;
+static char ai_pkcur[VIBE_MEDIA_PATH];           /* the folder shown ("": the sources) */
+static char ai_pksrcl[48];                       /* its source's label, for the path line */
+static char ai_pkpath[VIBE_MEDIA_PATH];          /* the pack being read */
+static char ai_pkmsg[64];
+enum { AI_PK_IDLE, AI_PK_READ, AI_PK_TAKE };
+static int ai_pkst, ai_pkoff, ai_pkbuilt;        /* reading, or read and waiting for the ring's room; the bytes so far;
+                                                  * the one built in */
+static int ai_pkbusy;                            /* ai_pkin is the audio's until the ring has passed ai_pkat */
+static uint32_t ai_pkat;
+
+static int ai_slen(const char *s)
+{
+    int n = 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+static void ai_pk_say(const char *m)             /* the list's line, and the log's (the tests read "packs: ...") */
+{
+    char b[96];
+    int n = ai_slen(m);
+    n = n < (int)sizeof ai_pkmsg - 1 ? n : (int)sizeof ai_pkmsg - 1;
+    memcpy(ai_pkmsg, m, (size_t)n);
+    ai_pkmsg[n] = 0;
+    ai_cat(ai_cat(b, "packs: "), ai_pkmsg);
+    vibe_log(b);
+}
+
+static void ai_pk_reset(void)                    /* (vibe_on_init) */
+{
+    ai_pko = ai_pkasked = ai_pkmedia = ai_pkadd = 0;
+    ai_pkn = ai_pkmore = ai_pkscan = ai_pksel = ai_pktop = 0;
+    ai_pksrc_want = ai_pklist_want = 0;
+    ai_pkcur[0] = ai_pkmsg[0] = ai_pksrcl[0] = 0;
+    ai_pkst = AI_PK_IDLE;
+    ai_pkbusy = 0;
+}
+
+static int ai_pk_rows(void) { return ai_pkcur[0] ? ai_pkn + ai_pkmore : 1 + ai_pkn + ai_pkadd; }
+
+static int ai_pk_fields(char *l, char **f)       /* a line's three tab-separated fields, in place */
+{
+    int k = 0;
+    f[0] = l;
+    for (; *l; l++)
+        if (*l == '\t' && k < 2) {
+            *l = 0;
+            f[++k] = l + 1;
+        }
+    return k == 2;
+}
+
+static int ai_pk_named(const char *nm, int n)    /* 1: a name ending in .aispack, in any case */
+{
+    static const char x[] = ".aispack";
+    int k;
+    if (n <= 8)
+        return 0;
+    for (k = 0; k < 8; k++) {
+        char c = nm[n - 8 + k];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + 32);
+        if (c != x[k])
+            return 0;
+    }
+    return 1;
+}
+
+static void ai_pk_into(const char *path)         /* the list: that folder's */
+{
+    ai_cat(ai_pkcur, path);
+    ai_pklist_want = 1;
+    ai_pkn = ai_pkmore = ai_pkscan = ai_pksel = ai_pktop = 0;
+}
+
+static void ai_pk_up(void)                       /* a folder up; from a source's own, the sources */
+{
+    int n = ai_slen(ai_pkcur);
+    while (n > 0 && ai_pkcur[n - 1] != '/')
+        n--;
+    ai_pkcur[n > 0 ? n - 1 : 0] = 0;
+    ai_pklist_want = n > 0;
+    ai_pksrc_want = n == 0;
+    ai_pkn = ai_pkmore = ai_pkscan = ai_pksel = ai_pktop = 0;
+}
+
+static int ai_pk_sources(void)
+{
+    static char b[2048];
+    char *p, *f[3];
+    const int r = vibe_media_sources(b, (int)sizeof b - 1);
+    ai_pksrc_want = 0;
+    ai_pkn = 0;
+    ai_pkmedia = r >= 0;
+    ai_pkadd = r >= 0 && vibe_media_add(0) == 1;
+    if (r < 0)
+        return 1;
+    b[r] = 0;
+    for (p = b; *p && ai_pkn < AI_PKL;) {
+        char *nl = p;
+        while (*nl && *nl != '\n')
+            nl++;
+        if (!*nl)
+            break;
+        *nl = 0;
+        if (ai_pk_fields(p, f) && f[0][0] && ai_slen(f[0]) < (int)sizeof ai_pke[0].name) {
+            ai_pkent *e = &ai_pke[ai_pkn++];
+            int k;
+            e->kind = 's';
+            e->bytes = 0;
+            ai_cat(e->name, f[0]);
+            for (k = 0; k < (int)sizeof e->flags - 1 && f[1][k]; k++)
+                e->flags[k] = f[1][k];
+            e->flags[k] = 0;
+            for (k = 0; k < (int)sizeof e->label - 1 && f[2][k]; k++)
+                e->label[k] = f[2][k];
+            while (k > 0 && (e->label[k] & 0xC0) == 0x80)   /* (not in the middle of a character) */
+                k--;
+            e->label[k] = 0;
+        }
+        p = nl + 1;
+    }
+    return 1;
+}
+
+static uint32_t ai_pk_num(const char *s)
+{
+    uint32_t v = 0;
+    for (; *s >= '0' && *s <= '9'; s++)
+        if (v < 100000000u)                      /* (past that, too big for a pack all the same) */
+            v = v * 10u + (uint32_t)(*s - '0');
+    return v;
+}
+
+static int ai_pk_list(void)                      /* 0: the host has not got it yet */
+{
+    static char b[4096];
+    char *p, *f[3];
+    int calls;
+    const int cl = ai_slen(ai_pkcur);
+    for (calls = 0; calls < 8; calls++) {
+        const int r = vibe_media_list(ai_pkcur, ai_pkscan, b, (int)sizeof b - 1);
+        int got = 0;
+        if (r == VIBE_MEDIA_PENDING)
+            return calls > 0;
+        if (r < 0) {
+            ai_pk_say("That folder is gone");
+            ai_pk_up();
+            return 1;
+        }
+        if (r == 0) {                            /* (the folder's end) */
+            ai_pklist_want = 0;
+            return 1;
+        }
+        b[r] = 0;
+        for (p = b; *p;) {
+            char *nl = p;
+            while (*nl && *nl != '\n')
+                nl++;
+            if (!*nl)
+                break;                           /* (not whole: asked for again from here) */
+            *nl = 0;
+            if (ai_pk_fields(p, f)) {
+                const int n = ai_slen(f[2]), dir = f[0][0] == 'd';
+                if ((dir || (f[0][0] == 'f' && ai_pk_named(f[2], n))) && n < (int)sizeof ai_pke[0].name
+                    && cl + 1 + n < VIBE_MEDIA_PATH) {
+                    ai_pkent *e;
+                    if (ai_pkn == AI_PKL) {      /* (the next page's first: it starts here) */
+                        ai_pkmore = 1;
+                        ai_pklist_want = 0;
+                        return 1;
+                    }
+                    e = &ai_pke[ai_pkn++];
+                    e->kind = dir ? 'd' : 'f';
+                    e->flags[0] = e->label[0] = 0;
+                    e->bytes = ai_pk_num(f[1]);
+                    ai_cat(e->name, f[2]);
+                }
+            }
+            ai_pkscan++;
+            got++;
+            p = nl + 1;
+        }
+        if (!got) {                              /* (a line longer than b: there is no more to show) */
+            ai_pklist_want = 0;
+            return 1;
+        }
+    }
+    return 1;
+}
+
+static int ai_pk_checked(void)                   /* ai_pkin read whole: taken, or why not */
+{
+    static const char *const why[4] = {"", "That isn't an AISLING sound pack", "That pack needs a newer AISLING",
+                                       "That pack is damaged"};
+    const int c = pk_check(ai_pkin, ai_pkoff);
+    ai_pkst = AI_PK_IDLE;
+    if (c)
+        ai_pk_say(why[c < 4 ? c : 3]);
+    else if (ai_pkoff == ai_pack_n && !memcmp(ai_pkin, ai_pack, (size_t)ai_pkoff))
+        ai_pk_say("Already playing");
+    else
+        ai_pkst = AI_PK_TAKE;
+    return 1;
+}
+
+static int ai_pk_read(void)                      /* (a pack is at most PK_MAX: one byte more is too big) */
+{
+    int k;
+    if (ai_pkbuilt) {
+        memcpy(ai_pkin, AI_PACK_SS, AI_PACK_SS_N);
+        ai_pkoff = AI_PACK_SS_N;
+        return ai_pk_checked();
+    }
+    for (k = 0; k < 8; k++) {
+        const int want = PK_MAX + 1 - ai_pkoff;
+        const int r = vibe_media_read(ai_pkpath, (uint64_t)ai_pkoff, ai_pkin + ai_pkoff, want);
+        if (r == VIBE_MEDIA_PENDING)
+            return k > 0;
+        if (r < 0 || r > want) {
+            ai_pkst = AI_PK_IDLE;
+            ai_pk_say("That file is gone");
+            return 1;
+        }
+        if (r == 0)
+            return ai_pk_checked();
+        ai_pkoff += r;
+        if (ai_pkoff > PK_MAX) {
+            ai_pkst = AI_PK_IDLE;
+            ai_pk_say("Too big to be a sound pack");
+            return 1;
+        }
+    }
+    return 1;
+}
+
+static int ai_pk_take(void)                      /* the pack checked: kept, then played (0: the ring has no room yet) */
+{
+    char nm[16], b[48];
+    int i;
+    if (AI_QN - (ai_qw - ai_qr) < AI_PKROOM)     /* (the sound is not running: it waits for it) */
+        return 0;
+    ai_store();                                  /* (the piece's edits, against the pack they were made in) */
+    if (ai_pkbuilt)
+        vibe_store_delete("pack");               /* (the one built in: no file. -1 is none there already) */
+    else if (vibe_store_write("pack", ai_pkin, ai_pkoff)) {
+        ai_pkst = AI_PK_IDLE;
+        ai_pk_say("Couldn't keep that pack: nothing changed");
+        return 1;
+    }
+    for (i = EN_NPIECES; i < 2 * EN_NPIECES; i++) {   /* (the last pack's places' edits, kept or not) */
+        vibe_store_delete(ai_pname(nm, i));
+        vibe_store_delete(ai_tname(nm, i));
+        ai_edited[i] = ai_pedited[i] = 0;
+    }
+    memcpy(ai_pack, ai_pkin, (size_t)ai_pkoff);
+    ai_pack_n = ai_pkoff;
+    ai_pkat = ai_qw;                             /* (the audio's copy: before the piece) */
+    ai_post(AI_PACK, 0, ai_pkoff);
+    ai_pkbusy = 1;
+    ai_piece_go(ai_ring(EN_NPIECES - 1, 1), 0);  /* (the pack's first piece) */
+    ai_sdirty = 1;
+    ai_store();                                  /* (the piece and the bank, now: they go with the pack) */
+    ai_tell_piece();
+    ai_pkst = AI_PK_IDLE;
+    ai_pko = 0;
+    ai_pkmsg[0] = 0;
+    ai_say("Pack:", pk_name(ai_pack));
+    ai_cat(ai_cat(b, "packs: playing "), pk_name(ai_pack));
+    vibe_log(b);
+    return 1;
+}
+
+static int ai_pk_step(void)                      /* 1: something done (there may be more) */
+{
+    int did = 0;
+    if (ai_pkbusy) {
+        const uint32_t r = ai_qr;
+        VIBE_ACQUIRE();
+        if ((int32_t)(r - ai_pkat) > 0)
+            ai_pkbusy = 0;
+    }
+    if (ai_pksrc_want)
+        did |= ai_pk_sources();
+    if (ai_pklist_want && ai_pkcur[0])
+        did |= ai_pk_list();
+    if (ai_pkst == AI_PK_READ && !ai_pkbusy)
+        did |= ai_pk_read();
+    if (ai_pkst == AI_PK_TAKE)
+        did |= ai_pk_take();
+    return did;
+}
+
+static void ai_pk_work(void)                     /* (as the SDK's media example: until the host says "not yet") */
+{
+    int k;
+    if (!ai_pkasked)
+        return;
+    for (k = 0; k < 8 && ai_pk_step(); k++) {
+    }
+}
+
+static void ai_pk_choose(void)                   /* ENTER: the row chosen */
+{
+    const int s = ai_pksel;
+    char p[VIBE_MEDIA_PATH];
+    if (ai_pkst != AI_PK_IDLE)
+        return;                                  /* (one at a time) */
+    ai_pkmsg[0] = 0;
+    if (!ai_pkcur[0]) {                          /* the sources */
+        if (s == 0) {
+            ai_pkbuilt = 1;
+            ai_pkst = AI_PK_READ;
+        } else if (s <= ai_pkn) {
+            ai_cat(ai_pksrcl, ai_pke[s - 1].label);
+            ai_pk_into(ai_pke[s - 1].name);
+        }
+        else if (ai_pkadd)
+            ai_pk_say(vibe_media_add(1) == 1 ? "Pick a folder: it comes into the list" : "No folder can be added here");
+        return;
+    }
+    if (s >= ai_pkn) {                           /* More */
+        if (ai_pkmore) {
+            ai_pkn = ai_pkmore = ai_pksel = ai_pktop = 0;
+            ai_pklist_want = 1;
+        }
+        return;
+    }
+    ai_cat(ai_cat(ai_cat(p, ai_pkcur), "/"), ai_pke[s].name);   /* (its length was seen to fit) */
+    if (ai_pke[s].kind == 'd') {
+        ai_pkcur[0] = 0;
+        ai_pk_into(p);
+    } else if (ai_pke[s].bytes > PK_MAX)
+        ai_pk_say("Too big to be a sound pack");
+    else {
+        ai_cat(ai_pkpath, p);
+        ai_pkbuilt = ai_pkoff = 0;
+        ai_pkst = AI_PK_READ;
+    }
+}
+
+static void ai_pk_open(int on)
+{
+    ai_pko = on;
+    if (!on)
+        return;
+    ai_help = 0;
+    ai_pkasked = 1;                              /* (the first media call: K6's, never at boot) */
+    ai_pkmsg[0] = 0;
+    if (ai_pkcur[0]) {                           /* (where it was left, afresh) */
+        ai_pklist_want = 1;
+        ai_pkn = ai_pkmore = ai_pkscan = 0;
+    } else
+        ai_pksrc_want = 1;
+    ai_pk_work();
+}
+
+static int ai_pk_event(const vibe_event *e)      /* 1: the list's own (DATA, ENTER or its push, RETURN) */
+{
+    if (e->type == VIBE_EV_ENCODER && e->id == VE_DATA) {
+        const int n = ai_pk_rows();
+        ai_pksel += e->value > 0.0f ? 1 : e->value < 0.0f ? -1 : 0;
+        ai_pksel = ai_pksel >= n ? n - 1 : ai_pksel;
+        ai_pksel = ai_pksel < 0 ? 0 : ai_pksel;
+        return 1;
+    }
+    if (e->type == VIBE_EV_BUTTON && (e->id == VB_ENTER || e->id == VB_DATA_PUSH || e->id == VB_RETURN)) {
+        if (!e->down)
+            return 1;
+        if (ai_help)
+            ai_help = 0;
+        else if (e->id != VB_RETURN)
+            ai_pk_choose();
+        else if (ai_pkcur[0])
+            ai_pk_up();
+        else
+            ai_pko = 0;
+        return 1;
+    }
+    return 0;
+}
+
 void vibe_on_event(const vibe_event *e)
 {
     int id;
-    if (!ai_help && !ai_land && vf_event(e, &id) != VF_NO)   /* (FOCUS: DATA walks the knobs and F1-F6; theirs come back as events) */
+    if (e->type == VIBE_EV_MEDIA) {              /* (1.7) the Packs list's: a source came or went; what it waited for */
+        if (e->id == VIBE_MEDIA_EV_SOURCES && ai_pkasked) {
+            if (ai_pkcur[0]) {
+                ai_pklist_want = 1;
+                ai_pkn = ai_pkmore = ai_pkscan = 0;
+            } else
+                ai_pksrc_want = 1;
+        }
+        ai_pk_work();
+        return;
+    }
+    ai_pk_work();                                /* (what waits: the host's answer, the ring's room) */
+    if (ai_pko && ai_pk_event(e)) {
+        ai_pk_work();
+        return;
+    }
+    if (!ai_help && !ai_land && !ai_pko && vf_event(e, &id) != VF_NO)   /* (FOCUS: DATA walks the knobs and F1-F6; theirs come back as events) */
         return;
     switch (e->type) {
     case VIBE_EV_KEY: ai_key(e->id, e->down); break;
@@ -1431,6 +1870,9 @@ void vibe_on_init(float sample_rate)
             memcpy(ai_pack, AI_PACK_SS, AI_PACK_SS_N);
             ai_pack_n = AI_PACK_SS_N;
         }
+        memcpy(ai_apack, ai_pack, (size_t)ai_pack_n);   /* (the audio's: before it runs, so set here) */
+        ai_apack_n = ai_pack_n;
+        ai_pk_reset();
     }
     for (i = 0; i < EN_NPIECES; i++)
         ai_piece_ch[i] = en_piece_name(i);
@@ -1444,6 +1886,7 @@ void vibe_on_init(float sample_rate)
     vibe_label(VB_K3, "COLOURS");
     vibe_label(VB_K4, "GROUND");
     vibe_label(VB_K5, "LAND");
+    vibe_label(VB_K6, "PACKS");
     vibe_label(VB_MENU, "LAND");
     ai_nw = ai_nr = 0;
     ai_land = 0;
@@ -1584,6 +2027,112 @@ static void ai_trim(char *d, const char *t, int n)   /* (Link's names: up to n c
     *d = 0;
 }
 
+static void ai_pk_fit(char *d, const char *t, int n) /* (1.7) a name in up to n bytes, never half a character; cut: "..." */
+{
+    int k = ai_slen(t);
+    if (k <= n) {
+        ai_cat(d, t);
+        return;
+    }
+    k = n - 3;
+    while (k > 0 && ((unsigned char)t[k] & 0xC0u) == 0x80u)
+        k--;
+    memcpy(d, t, (size_t)k);
+    ai_cat(d + k, "...");
+}
+
+static void ai_pk_draw(void)                     /* (1.7) K6's Packs list: what plays, where it is, eight rows */
+{
+    char s[96], t[16], *q;
+    const int rows = ai_pk_rows();
+    const int ss = ai_pack_n == AI_PACK_SS_N && !memcmp(ai_pack, AI_PACK_SS, AI_PACK_SS_N);
+    int i;
+    vg_clear(AI_BG);
+    vg_rect(0, 0, 480, 36, AI_GREEN);
+    vg_text("PACKS", 12, 10, VG_BOLD, 0x06140C, VG_LEFT);
+    q = ai_cat(s, "Playing: ");
+    ai_pk_fit(q, pk_name(ai_pack), 24);
+    vg_text(s, 468, 9, VG_MED, 0x06140C, VG_RIGHT);
+    if (ai_pkcur[0]) {                           /* (its source by label; a long path: its end) */
+        char w[VIBE_MEDIA_PATH + 48];
+        const char *p = w;
+        int n = 0;
+        while (ai_pkcur[n] && ai_pkcur[n] != '/')
+            n++;
+        ai_cat(ai_cat(w, ai_pksrcl[0] ? ai_pksrcl : ""), ai_pksrcl[0] ? ai_pkcur + n : ai_pkcur);
+        n = ai_slen(p);
+        if (n > 60) {
+            p += n - 57;
+            while (((unsigned char)*p & 0xC0u) == 0x80u)
+                p++;
+            ai_cat(ai_cat(s, "..."), p);
+        } else
+            ai_cat(s, p);
+    } else
+        ai_cat(s, "Sound packs: built in, and the media folders");
+    vg_text(s, 12, 46, VG_MED, AI_TEXT, VG_LEFT);
+    if (ai_pksel >= rows)
+        ai_pksel = rows > 0 ? rows - 1 : 0;
+    if (ai_pksel < ai_pktop)
+        ai_pktop = ai_pksel;
+    if (ai_pksel >= ai_pktop + 8)
+        ai_pktop = ai_pksel - 7;
+    for (i = ai_pktop; i < rows && i < ai_pktop + 8; i++) {
+        const int y = 74 + (i - ai_pktop) * 22;
+        const char *right = "";
+        uint32_t rc = AI_DIM;
+        int ind = 0;                             /* (a folder's mark) */
+        if (i == ai_pksel)
+            vg_round(10, y - 2, 460, 21, 4, 0x1C3A2B);
+        if (!ai_pkcur[0]) {
+            if (i == 0) {
+                ai_pk_fit(s, pk_name(AI_PACK_SS), 30);
+                ai_cat(s + ai_slen(s), " (built in)");
+                if (ss) {
+                    right = "PLAYING";
+                    rc = AI_GREEN;
+                }
+            } else if (i <= ai_pkn) {
+                const ai_pkent *e = &ai_pke[i - 1];
+                ai_pk_fit(s, e->label[0] ? e->label : e->name, 52);
+                ind = 1;
+                right = e->flags[0] == 'u' || e->flags[1] == 'u' || e->flags[2] == 'u' ? "USB" : "";
+            } else
+                ai_cat(s, "+ Add a folder");
+        } else if (i < ai_pkn) {
+            const ai_pkent *e = &ai_pke[i];
+            ai_pk_fit(s, e->name, 52);
+            ind = e->kind == 'd';
+            if (e->kind == 'f') {
+                if (e->bytes > PK_MAX)
+                    right = "too big";
+                else {
+                    vg_itoa((int)e->bytes, t);
+                    ai_cat(t + ai_slen(t), " B");
+                    right = t;
+                }
+            }
+        } else
+            ai_cat(s, "More...");
+        if (ind)
+            vg_text("\xE2\x96\xB6", 18, y, VG_SMALL, AI_GREEN, VG_LEFT);
+        vg_text(s, 34, y, VG_SMALL, AI_TEXT, VG_LEFT);
+        if (*right)
+            vg_text(right, 462, y, VG_SMALL, rc, VG_RIGHT);
+    }
+    if (!ai_pkcur[0] && !ai_pkn)                 /* (the second row's place) */
+        vg_text(ai_pkmedia ? "No media folders yet" : "This host has no media folders", 34, 96 + 22 * ai_pkadd, VG_SMALL, AI_DIM, VG_LEFT);
+    else if (ai_pkcur[0] && !rows)
+        vg_text(ai_pklist_want ? "Looking..." : "No packs or folders here", 34, 74, VG_SMALL, AI_DIM, VG_LEFT);
+    if (ai_pkst == AI_PK_READ)
+        vg_text("Reading...", 12, 262, VG_MED, 0xFF8A1F, VG_LEFT);
+    else if (ai_pkst == AI_PK_TAKE)
+        vg_text("Waiting for the sound...", 12, 262, VG_MED, 0xFF8A1F, VG_LEFT);
+    else if (ai_pkmsg[0])
+        vg_text(ai_pkmsg, 12, 262, VG_MED, 0xFF8A1F, VG_LEFT);
+    vg_text("DATA choose \xC2\xB7 ENTER open \xC2\xB7 RETURN back \xC2\xB7 K6 close", 240, 292, VG_SMALL, AI_DIM, VG_CENTER);
+}
+
 /* --------------------------------------------------------------------------------------------- the landscape --- */
 /* The piece painted (land.c, from the AISLING visualiser box, itself from the web visualiser's Land scene): the Lead
  * in the sky, Sequence 2 in the hills, the Sequence in the fields, the Drone in the bog; pitch across, velocity the
@@ -1686,6 +2235,7 @@ void vibe_on_draw(uint16_t *fb)
     char s[48], t[16], *q;
     int i, x;
     (void)fb;
+    ai_pk_work();                                /* (1.7) the Packs list's media: the draw carries it on too */
     if (!ai_drawn) {
         ai_drawn = 1;
         ai_leds();
@@ -1711,12 +2261,19 @@ void vibe_on_draw(uint16_t *fb)
         ai_trim(t, s, 11);
         vibe_link_encoder(VE_A + i, i ? AI_GRP[ai_grp].bn : AI_GRP[ai_grp].an, t);
     }
+    vibe_led_button(VB_K6, AI_GREEN, ai_pko ? 1.0f : 0.15f);
     if (ai_help) {
         vg_controls("AISLING", AI_HELP, (int)(sizeof AI_HELP / sizeof AI_HELP[0] / 2));
         return;
     }
     vibe_led_button(VB_K5, AI_GREEN, ai_land ? 1.0f : 0.15f);
     vibe_led_button(VB_MENU, AI_GREEN, ai_land ? 1.0f : 0.15f);
+    if (ai_pko) {                                /* (1.7) K6's Packs list, over the page */
+        if ((ai_dirty || ai_sdirty) && ai_frames - ai_dirty_at > (uint32_t)(2.0f * ai_sr))
+            ai_store();
+        ai_pk_draw();
+        return;
+    }
     if (ai_land) {
         if ((ai_dirty || ai_sdirty) && ai_frames - ai_dirty_at > (uint32_t)(2.0f * ai_sr))
             ai_store();
