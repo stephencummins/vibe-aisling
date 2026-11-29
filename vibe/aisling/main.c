@@ -2023,6 +2023,7 @@ static const char *const AI_HELP[] = {
     "K2 twice", "piece as written",
     "K5, MENU", "the landscape",
     "K3, K4", "its colours, ground",
+    "K6", "sound packs",
 };
 
 static void ai_trim(char *d, const char *t, int n)   /* (Link's names: up to n characters) */

@@ -12,5 +12,5 @@ $bass: note("<d2 d2 bb1 c2>*2").s("vibefm1:aisling").midichan(3).velocity(0.8)
 // channel 2: the Lead (the flute), the notes as written
 $tune: note("<[d4 f4 a4 g4] [f4 e4 d4 ~] [a4 c5 a4 g4] [f4 ~ d4 ~]>").s("vibefm1:aisling").midichan(2)
 
-// another piece: .progNum(0) to .progNum(7) on any line, for example
+// another piece: .progNum(0) to .progNum(15) on any line (from 1.7, 8 to 15 are the pack's), for example
 // $tune: note("a4").s("vibefm1:aisling").midichan(2).progNum(2)   // Aran
