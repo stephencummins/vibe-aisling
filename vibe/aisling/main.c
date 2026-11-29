@@ -1753,8 +1753,13 @@ static void ai_pk_choose(void)                   /* ENTER: the row chosen */
 static void ai_pk_open(int on)
 {
     ai_pko = on;
-    if (!on)
+    if (!on) {                                   /* (shut before a pack chosen was read and kept: it is not taken.
+                                                  * Once handed to the audio, ai_pkst is IDLE already) */
+        if (ai_pkst != AI_PK_IDLE)
+            vibe_log("packs: shut before it was read: nothing changed");
+        ai_pkst = AI_PK_IDLE;
         return;
+    }
     ai_help = 0;
     ai_pkasked = 1;                              /* (the first media call: K6's, never at boot) */
     ai_pkmsg[0] = 0;
@@ -1785,7 +1790,7 @@ static int ai_pk_event(const vibe_event *e)      /* 1: the list's own (DATA, ENT
         else if (ai_pkcur[0])
             ai_pk_up();
         else
-            ai_pko = 0;
+            ai_pk_open(0);
         return 1;
     }
     return 0;
